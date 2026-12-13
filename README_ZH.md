@@ -2,7 +2,7 @@
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8+-3178C6.svg)](https://www.typescriptlang.org/)
-[![Node.js](https://img.shields.io/badge/Node.js-20--22-339933.svg)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-22_%7C_24-339933.svg)](https://nodejs.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-FTS5-003B57.svg)](https://www.sqlite.org/)
 
 [English](README.md)
@@ -173,6 +173,7 @@ sequenceDiagram
 ### 環境需求
 
 - Node.js 22，或 24.22 以上（`^22.0.0 || ^24.22.0`），兩條都是還有安全更新的 LTS。請避開 24.19 到 24.21：這幾版有個 Node.js 本身的退化，會讓 SQLite driver 當掉（[nodejs/node#65446](https://github.com/nodejs/node/issues/65446)）
+- 用 Node.js 24 的話，要先裝 C++ 編譯工具：安裝時 SQLite driver（better-sqlite3）會在你的機器上從原始碼編譯，因為 ccRecall 用的 11.10.0 版只有 Node.js 22 的預編版，沒有 24 的。macOS 要 Xcode Command Line Tools（`xcode-select --install`），Linux 要 `python3`、`make` 和 C++ 編譯器（例如 `g++`）。缺了的話 `pnpm install` 會失敗
 - pnpm
 
 ### 安裝

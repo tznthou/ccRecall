@@ -19,6 +19,7 @@ ccRecall 就是幫 Claude 裝記憶的小幫手。它讀你跟 Claude Code 的�
 - 裝好 **Claude Code CLI**（沒裝看 [官方指南](https://docs.anthropic.com/claude-code)）
 - **macOS**（Linux 和 Windows 的 auto-start 列在未來版本，但手動跑 daemon 本身跨平台）
 - **Node.js 22，或 24.22 以上**（`node --version` 確認）
+  - 在 Node.js 24 上，`npm install -g @tznthou/ccrecall` 會在你的電腦上從原始碼編譯資料庫模組 better-sqlite3（ccRecall 用的 better-sqlite3 11.10.0 有 Node.js 22 預先編好的版本，沒有 Node.js 24 的），所以要先裝編譯工具：**macOS** 裝 Xcode Command Line Tools（`xcode-select --install`）；**Linux** 裝 `python3`、`make`，加上一個 C++ 編譯器（例如 `g++`）。少了這些工具，安裝會失敗，之後換 Node.js 大版本時要跑的 `npm rebuild -g` 也一樣會失敗。
 - 能用 terminal
 
 不需要懂 SQLite、FTS5、MCP 的細節——下面會現場講。
