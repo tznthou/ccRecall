@@ -25,10 +25,10 @@ pnpm vitest run     # should print `Tests XXX passed`
 ```
 
 You need Node.js 22 or 24.22+ (see `package.json` engines), a C++ toolchain on
-Node.js 24, and pnpm 10.26 or later; the README's
-[Prerequisites](README.md#prerequisites) has the details. pnpm 10.0–10.25 finish
-`pnpm install` with only a warning, but skip better-sqlite3's build, so the tests
-and the daemon can't open the database.
+Node.js 24, and pnpm 11 or later, which switches itself to the pnpm 12.26.0 that
+`package.json` pins; the README's [Prerequisites](README.md#prerequisites) has
+the details. pnpm 10 tries the same switch and fails with
+`Failed to switch pnpm to v12.26.0`.
 
 ### Scripts
 

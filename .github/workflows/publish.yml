@@ -30,8 +30,6 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 10
 
       # Build and test on the latest patch of the line in .node-version, the
       # one development runs on and one of the two lines ci.yml tests. Until
@@ -63,16 +61,20 @@ jobs:
       - run: pnpm vitest run
 
       # Everything below this line runs on Node 24, pinned here on its own
-      # rather than read from .node-version: it ships npm >= 11.5.1, which the
-      # current OIDC handshake requires. On Node 22 / npm 10 the exchange
-      # silently falls back to anonymous and npm answers the PUT with a
-      # misleading 404. Nothing after this point loads a native addon: the
-      # version check is plain JS plus `npm view`, and `pnpm publish` only
-      # copies the paths listed in package.json's `files` field (dist, hooks,
-      # scripts, both READMEs, LICENSE) into a tarball, with no
-      # prepublishOnly / prepack / prepare hook to run — so whichever Node
-      # the binding above was compiled against, it is never opened here and
-      # needs no rebuild.
+      # rather than read from .node-version. The reason dates from pnpm 10,
+      # which handed `pnpm publish` to the npm CLI: the OIDC handshake needs
+      # npm >= 11.5.1, which Node 24 ships, and on Node 22 / npm 10 the
+      # exchange silently fell back to anonymous and npm answered the PUT
+      # with a misleading 404. Since pnpm 11, pnpm publishes and does the
+      # OIDC exchange itself, so that reason no longer applies. The pin
+      # stays until a release has actually gone out through pnpm 12's
+      # publish path; decide then whether it is still needed. Nothing after
+      # this point loads a native addon: the version check is plain JS plus
+      # `npm view`, and `pnpm publish` only copies the paths listed in
+      # package.json's `files` field (dist, hooks, scripts, both READMEs,
+      # LICENSE) into a tarball, with no prepublishOnly / prepack / prepare
+      # hook to run — so whichever Node the binding above was compiled
+      # against, it is never opened here and needs no rebuild.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -99,8 +101,9 @@ jobs:
       # --no-git-checks: pnpm otherwise refuses to publish from a CI
       #   detached-HEAD checkout.
       # --provenance: attach a SLSA provenance attestation derived from
-      #   the OIDC token. Triggers the Trusted Publishing path on npm —
-      #   requires a matching trusted-publisher rule on the package.
+      #   the OIDC token. pnpm already does this under Trusted Publishing
+      #   (public package, public repo); the flag only makes it explicit.
+      #   Requires a matching trusted-publisher rule on the package.
       - name: Publish to npm
         if: steps.npm_check.outputs.skip != 'true'
         run: pnpm publish --access public --no-git-checks --provenance
