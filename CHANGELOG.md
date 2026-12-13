@@ -11,7 +11,7 @@ more like an iteration counter than a strict SemVer major).
 
 ---
 
-## [Unreleased]
+## [0.12.0] — 2026-12-13
 
 ### Added
 
@@ -52,6 +52,25 @@ more like an iteration counter than a strict SemVer major).
   old and new query gave byte-identical results, and one indexer pass went
   from about 3.9 s to about 1.1 s. Most of the second that remains is
   rebuilding projects that didn't change (#159). (#158)
+
+### Upgrade checklist
+
+- Update: `npm install -g @tznthou/ccrecall`.
+- **Restart the daemon** to get the indexer fix: `ccmem install-daemon` on
+  macOS; elsewhere, restart it the way you started it. Until it restarts, it
+  keeps running the old query. (#158)
+- **Reopen your Claude Code sessions** when it suits you. `recall_save`
+  rebuilds the same topic map inside the MCP server, which each session starts
+  for itself, so a session that was open before the upgrade keeps the old
+  query. The map it writes is the same, only slower to build. (#158)
+- **Open a new terminal** for the wrapper changes: your shell loads the
+  wrapper when it starts. (#155, #156)
+- `CCRECALL_PERMISSION_MODE` does nothing until you set it; leave it unset and
+  sessions start as before. (#156)
+- There is no migration and nothing to run once.
+- **Coming from 0.10.x or earlier?** Follow the 0.11.0 entry below first: move
+  off Node.js 20, and on Node.js 24 install the build tools before upgrading,
+  because installing there compiles the database module.
 
 ## [0.11.0] — 2026-10-26
 
