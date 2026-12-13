@@ -1,0 +1,7 @@
+# Dependencies allowed to run their install scripts. better-sqlite3 builds its
+# native module there (from source on Node.js 24, which has no prebuilt binary);
+# esbuild checks its platform binary. pnpm 10.26+ reads this list; pnpm 11+ no
+# longer reads the "pnpm" field in package.json, where it used to live.
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true
