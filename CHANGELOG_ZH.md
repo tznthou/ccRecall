@@ -8,7 +8,7 @@ ccRecall 的重要版本變更記錄在這裡。
 
 ---
 
-## [Unreleased]
+## [0.12.0] — 2026-12-13
 
 ### 新增
 
@@ -39,6 +39,21 @@ ccRecall 的重要版本變更記錄在這裡。
   對照表跟原本完全一樣：在維護者的資料庫上（17.7 萬筆 topic、115 個 project），新舊查詢
   重建出來的結果逐位元相同，indexer 跑一輪從約 3.9 秒降到約 1.1 秒。剩下的一秒多半花在
   重建沒有變動的 project 上（#159）。（#158）
+
+### 升級清單
+
+- 更新：`npm install -g @tznthou/ccrecall`。
+- **重啟 daemon**，indexer 的修正才會生效：macOS 跑 `ccmem install-daemon`，其他系統用
+  你原本啟動 daemon 的方式重啟。重啟之前，它會一直跑舊的查詢。（#158）
+- **方便的時候重開 Claude Code session。** `recall_save` 也會在 MCP server 裡重建同一張
+  topic 對照表，而 MCP server 是每個 session 各自啟動的，所以升級前就開著的 session 仍然
+  用舊的查詢。寫出來的對照表一樣，只是重建得比較慢。（#158）
+- **開新的終端機**，wrapper 的改動才會生效：shell 是在啟動時載入 wrapper 的。（#155、
+  #156）
+- `CCRECALL_PERMISSION_MODE` 要自己設了才有作用；不設的話 session 照舊開。（#156）
+- 這版沒有 migration，也沒有要跑一次的指令。
+- **從 0.10.x 或更早的版本升上來？** 先照下面 0.11.0 的說明做：離開 Node.js 20；用
+  Node.js 24 的話，升級前先裝好編譯工具，因為在 24 上安裝會現場編譯資料庫模組。
 
 ## [0.11.0] — 2026-10-26
 
