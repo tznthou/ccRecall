@@ -24,7 +24,11 @@ pnpm build          # first build creates dist/ and chmods the bin files
 pnpm vitest run     # should print `Tests XXX passed`
 ```
 
-Node: `>=20.0.0,<23.0.0` (see `package.json` engines).
+You need Node.js 22 or 24.22+ (see `package.json` engines), a C++ toolchain on
+Node.js 24, and pnpm 10.26 or later; the README's
+[Prerequisites](README.md#prerequisites) has the details. pnpm 10.0–10.25 finish
+`pnpm install` with only a warning, but skip better-sqlite3's build, so the tests
+and the daemon can't open the database.
 
 ### Scripts
 
