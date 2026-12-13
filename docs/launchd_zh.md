@@ -6,7 +6,15 @@ ccRecall 是本機 HTTP 服務——Claude Code 的 hooks 和 MCP 工具都從 `
 
 ## 自動安裝（推薦）
 
-全域裝完 ccRecall 後（`pnpm add -g @tznthou/ccrecall` 或同類命令）：
+先用 npm 全域安裝 ccRecall：
+
+```bash
+npm install -g @tznthou/ccrecall
+```
+
+不要用 `pnpm add -g`：pnpm 10 起，全域安裝預設不執行依賴套件的 build script（pnpm 12 在互動終端裡會先問一次，沒允許就照樣不跑），ccRecall 的資料庫模組 better-sqlite3 因此編不出來，daemon 也就開不了資料庫。安裝本身還是會成功結束，表面上看不出問題。
+
+接著裝 daemon：
 
 ```bash
 ccmem install-daemon
@@ -74,7 +82,7 @@ ccmem uninstall-daemon
 
 ```bash
 echo "$(npm root -g)/@tznthou/ccrecall/dist/index.js"
-# pnpm / yarn 改成 `pnpm root -g` 或 `$(yarn global dir)/node_modules`
+# yarn 改成 `$(yarn global dir)/node_modules`
 ```
 
 接著：
