@@ -6,7 +6,15 @@ Hook scripts that let Claude Code's lifecycle events trigger ccRecall actions.
 
 ## Prerequisites
 
-1. ccRecall installed globally — `npm install -g @tznthou/ccrecall` (or `pnpm add -g`, `yarn global add`).
+1. ccRecall installed globally — `npm install -g @tznthou/ccrecall` (or `yarn global add`).
+
+   Avoid `pnpm add -g`. Starting with pnpm 10, global installs don't run the
+   build scripts of dependencies by default (pnpm 12 prompts once in an
+   interactive terminal, yet still skips them unless you allow it). As a
+   result, better-sqlite3, the database module ccRecall depends on, is never
+   compiled, and the daemon can't open its database. Because the install
+   itself finishes without errors, it looks like it succeeded.
+
 2. ccRecall daemon running on `127.0.0.1:7749` (or your `CCRECALL_PORT`):
 
    ```bash
