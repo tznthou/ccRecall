@@ -176,7 +176,7 @@ The `notBefore` gate keeps a stale session from being extracted twice; the subag
 
 - Node.js 22, or 24.22 or later (`^22.0.0 || ^24.22.0`), both LTS lines that still get security fixes. Avoid 24.19–24.21: a Node.js regression there crashes the SQLite driver ([nodejs/node#65446](https://github.com/nodejs/node/issues/65446))
 - On Node.js 24, a C++ toolchain: installing builds the SQLite driver, better-sqlite3, from source, because 11.10.0 (the version ccRecall uses) ships prebuilt binaries for Node.js 22 but not for 24. On macOS that means the Xcode Command Line Tools (`xcode-select --install`); on Linux, `python3`, `make` and a C++ compiler such as `g++`. Without them `pnpm install` fails
-- pnpm
+- pnpm 10.26 or later. pnpm 10.0–10.25 block dependency build scripts but don't read the list in `pnpm-workspace.yaml` that allows better-sqlite3 to build, so it never gets compiled and the service can't open its database
 
 ### Installation
 
