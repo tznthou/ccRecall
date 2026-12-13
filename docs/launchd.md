@@ -8,7 +8,19 @@ auto-restart on crash, install it as a per-user LaunchAgent.
 
 ## Automatic install (recommended)
 
-After installing ccRecall globally (`pnpm add -g @tznthou/ccrecall` or equivalent):
+Install ccRecall globally with npm:
+
+```bash
+npm install -g @tznthou/ccrecall
+```
+
+Don't use `pnpm add -g` here. Since pnpm 10, global installs skip dependency
+build scripts by default (pnpm 12 asks once in an interactive terminal, but
+still skips them unless you approve), so better-sqlite3, the database module
+ccRecall relies on, never gets built and the daemon can't open its database.
+The install itself still exits cleanly, so it looks like everything worked.
+
+Then set up the daemon:
 
 ```bash
 ccmem install-daemon
@@ -79,7 +91,7 @@ location. If you installed from npm, the script path is:
 
 ```bash
 echo "$(npm root -g)/@tznthou/ccrecall/dist/index.js"
-# pnpm / yarn: swap to `pnpm root -g` or `$(yarn global dir)/node_modules`
+# yarn: swap to `$(yarn global dir)/node_modules`
 ```
 
 Then:
