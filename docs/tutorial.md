@@ -19,6 +19,7 @@ This tutorial assumes you have:
 - **Claude Code CLI** installed ([official guide](https://docs.anthropic.com/claude-code) if not)
 - **macOS** for auto-start (Linux / Windows for the daemon itself is cross-platform; auto-start is planned for a future release)
 - **Node.js 22, or 24.22 or later** (`node --version` to check)
+  - ccRecall's database module, better-sqlite3 11.10.0, comes precompiled for Node.js 22 but not for 24, so on Node.js 24 `npm install -g @tznthou/ccrecall` compiles it from source on your machine. Install the build tools first — on **macOS**, the Xcode Command Line Tools (`xcode-select --install`); on **Linux**, `python3`, `make`, and a C++ compiler such as `g++`. Without them the install fails, and so does `npm rebuild -g`, which you need to run whenever you switch to a new Node.js major version.
 - Basic terminal comfort
 
 You don't need to know SQLite, FTS5, or MCP internals — they'll come up as needed.
