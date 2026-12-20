@@ -32,12 +32,17 @@ function processInfo(pid) {
   })
   const match = /^\s*(\d+)\s+(.+)$/.exec(output.trim())
   if (!match) throw new Error('missing process information')
-  // Linux comm truncates names to 15 bytes. Never accept a prefix alone.
-  let name = path.basename(match[2])
-  if (process.platform === 'linux' && name === 'orca-provider-e') {
-    name = path.basename(readlinkSync(`/proc/${pid}/exe`))
+  let command = match[2]
+  if (process.platform === 'linux') {
+    // Linux comm is limited to 15 bytes and reflects thread renames.
+    // Node 24, for example, renames its main thread to MainThread.
+    try {
+      command = readlinkSync(`/proc/${pid}/exe`)
+    } catch {
+      // Fall back to ps when the executable link is inaccessible.
+    }
   }
-  return { ppid: Number(match[1]), name }
+  return { ppid: Number(match[1]), name: path.basename(command) }
 }
 
 function isOrcaChat() {
