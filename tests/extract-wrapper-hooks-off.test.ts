@@ -65,6 +65,7 @@ case " $* " in
 esac
 printf '%s\\t%s\\n' "\${CCRECALL_SESSION_START_STRATEGY-${UNSET}}" "\${CCRECALL_PROMPT_RECALL-${UNSET}}" \\
   >> "\${STUB_CLAUDE_OUT}/\${phase}.env"
+printf '%s\\n' "\${CCRECALL_HOOK_EXTRACT-${UNSET}}" >> "\${STUB_CLAUDE_OUT}/\${phase}.hook"
 # Drain the prompt the wrapper pipes in, so its printf never meets a closed pipe.
 if [ "$phase" = extract ]; then cat > /dev/null; fi
 exit 0
@@ -177,6 +178,9 @@ describe('extract wrapper: memory hooks during extraction', () => {
       CCRECALL_EXTRACT_LOG: path.join(home, 'extract.log.jsonl'),
       STUB_CLAUDE_OUT: stubOut,
     }
+    delete env.CCRECALL_PERMISSION_MODE
+    delete env.CCRECALL_SKIP_EXTRACT
+    delete env.CCRECALL_HOOK_EXTRACT
     delete env.CCRECALL_SESSION_START_STRATEGY
     delete env.CCRECALL_PROMPT_RECALL
     delete env.ANTHROPIC_API_KEY
@@ -227,6 +231,14 @@ describe('extract wrapper: memory hooks during extraction', () => {
   }
 
   describe.each(SHELLS)('sourced into %s', (shell) => {
+    it.each(['', 'plan'])('disables SessionEnd extraction for both phases (permission mode "%s")', async (mode) => {
+      runExtract(shell, `export CCRECALL_PERMISSION_MODE="${mode}" CCRECALL_HOOK_EXTRACT=on`)
+      for (const phase of ['interactive', 'extract']) {
+        const values = await readFile(path.join(stubOut, `${phase}.hook`), 'utf8')
+        expect(values.trim().split('\n'), phase).toEqual(['off'])
+      }
+    })
+
     it('harness: both phases reach the stub', async () => {
       // Every assertion below reads what the stub recorded. If the wrapper
       // stopped short of phase 2, green would mean nothing.

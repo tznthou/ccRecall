@@ -3,6 +3,7 @@
 # original run never happened.
 #
 # Usage (installed from npm — the bin entry is what makes it executable):
+#   ccmem-backfill --hook <session-id>
 #   ccmem-backfill <session-id> [session-id...]
 #   ccmem-backfill --from-log                  # sessions this bug killed
 #   ccmem-backfill --from-log --dry-run
@@ -10,6 +11,7 @@
 #   scripts/backfill-extract.sh --from-log --dry-run
 #
 # Options:
+#   --hook          record hook runs and skips, and check today's hook spend
 #   --dry-run       resolve and report, run nothing
 #   --force         re-extract even when memories already exist for that session
 #   --from-log      sessions killed by the argv-size bug, in either wording:
@@ -18,6 +20,7 @@
 #                   whose transcript Claude Code has since deleted
 #
 # Environment:
+#   CCRECALL_HOOK_DAILY_CAP_USD      skip hook runs at this local-day total (default 2)
 #   CCRECALL_EXTRACT_EFFORT          effort for each run, as for ccrecall-extract:
 #                                    low, medium, high, xhigh or max (default high)
 #   CCRECALL_EXTRACT_MAX_BUDGET_USD  spend cap per run, applied only when
@@ -82,6 +85,7 @@ CCRECALL_EXTRACT_LOG="${CCRECALL_EXTRACT_LOG:-$HOME/.ccrecall/extract.log.jsonl}
 CCRECALL_DB="${CCRECALL_DB_PATH:-$HOME/.ccrecall/ccrecall.db}"
 TRANSCRIPT_MAX_BYTES=200000
 
+MODE=backfill
 DRY_RUN=0
 FORCE=0
 FROM_LOG=0
@@ -94,6 +98,7 @@ note() { printf '   %s\n' "$*"; }
 # ── Argument parsing ──
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --hook) MODE=hook ;;
     --dry-run) DRY_RUN=1 ;;
     --force) FORCE=1 ;;
     --from-log) FROM_LOG=1 ;;
@@ -101,7 +106,7 @@ while [[ $# -gt 0 ]]; do
     # Usage, Options and Environment only. The rationale below them is for
     # whoever reads the source; printing half of it (the range has to stop
     # somewhere) helps nobody.
-    -h|--help) sed -n '2,25p' "$SELF"; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$SELF"; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *) SESSION_IDS+=("$1") ;;
   esac
@@ -197,20 +202,58 @@ EFFORT=$(_ccrecall_extract_effort)
 printf '\n🧠 ccRecall backfill — %d session(s) (effort %s)%s\n\n' \
   "${#SESSION_IDS[@]}" "$EFFORT" "$([[ $DRY_RUN -eq 1 ]] && printf ' [DRY RUN]')"
 
+skip_session() {
+  skipped=$(( skipped + 1 ))
+  [[ "$MODE" == hook ]] || return 0
+  _ccrecall_log_append "$CCRECALL_EXTRACT_LOG" \
+    --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --arg sid "$session_id" --arg reason "$1" \
+    '{ts:$ts,sessionId:$sid,mode:"hook",skipped:$reason}' || :
+}
+
+# Read one physical line at a time. Malformed lines and older multiline
+# records cannot prevent us from counting later runs. Timestamps are UTC.
+hook_cap_reached() {
+  local log="$CCRECALL_EXTRACT_LOG"
+  [[ -e "$log" ]] || log=/dev/null
+  jq -Rn -e --arg cap "${CCRECALL_HOOK_DAILY_CAP_USD:-2}" '
+    (now | localtime | .[:3]) as $today
+    | (try ($cap | tonumber) catch 2) as $limit
+    | reduce (inputs | fromjson? | objects
+        | select(.mode == "hook" and (.costUsd | type) == "number")
+        | select((.ts | strings | sub("[.][0-9]+Z$"; "Z") | fromdateiso8601? | localtime | .[:3]) == $today)
+      ) as $row (0; . + $row.costUsd)
+    # Allow for floating-point rounding at the boundary (0.1 + 0.7 < 0.8).
+    | . >= ($limit - $limit * 1e-12)
+  ' "$log" >/dev/null
+}
+
+stdout_tmp=''
+cleanup_stdout() {
+  if [[ -n "$stdout_tmp" ]]; then
+    command rm -f -- "$stdout_tmp"
+    stdout_tmp=''
+  fi
+}
+trap cleanup_stdout EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
 ok=0; skipped=0; failed=0
 
 for session_id in "${SESSION_IDS[@]}"; do
   printf '── %s\n' "$session_id"
 
   if [[ ! "$session_id" =~ ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]; then
-    note "⏭  not a uuid — skipped"; skipped=$(( skipped + 1 )); continue
+    note "⏭  not a uuid — skipped"; skip_session invalid-uuid; continue
   fi
 
   # Locate the JSONL. The directory name IS the project id Claude Code wrote —
   # #89: never re-derive it from a path in shell, the encoding is char-wise.
   jsonl_path=$(command find "${CLAUDE_DATA_DIR}/projects" -maxdepth 2 -name "${session_id}.jsonl" -type f 2>/dev/null | head -1)
   if [[ -z "$jsonl_path" ]]; then
-    note "⏭  no transcript on disk — skipped"; skipped=$(( skipped + 1 )); continue
+    note "⏭  no transcript on disk — skipped"; skip_session no-transcript; continue
   fi
   project_id=$(basename "$(dirname "$jsonl_path")")
 
@@ -225,7 +268,7 @@ for session_id in "${SESSION_IDS[@]}"; do
   fi
   if [[ "$existing" -gt 0 && $FORCE -eq 0 ]]; then
     note "⏭  already has ${existing} memories — skipped (--force to re-extract)"
-    skipped=$(( skipped + 1 )); continue
+    skip_session existing-memories; continue
   fi
 
   # cwd for the run: read it off the transcript rather than decoding project_id
@@ -243,7 +286,7 @@ for session_id in "${SESSION_IDS[@]}"; do
   session_transcript=$(jq -R -r "$TRANSCRIPT_FILTER" "$jsonl_path" 2>/dev/null \
     | head -c "$TRANSCRIPT_MAX_BYTES" | iconv -c -f utf-8 -t utf-8)
   if [[ -z "$session_transcript" ]]; then
-    note "⏭  empty transcript — skipped"; skipped=$(( skipped + 1 )); continue
+    note "⏭  empty transcript — skipped"; skip_session empty-transcript; continue
   fi
 
   prompt=$(cat "$PROMPT_FILE")
@@ -286,6 +329,11 @@ ${prompt}"
     note "DRY RUN — not executing"; ok=$(( ok + 1 )); printf '\n'; continue
   fi
 
+  if [[ "$MODE" == hook ]] && hook_cap_reached; then
+    note "⏭  daily hook cost limit reached — skipped"
+    skip_session daily-cap; continue
+  fi
+
   declare -a budget_args=()
   [[ -n "${ANTHROPIC_API_KEY:-}" ]] && budget_args=(--max-budget-usd "${CCRECALL_EXTRACT_MAX_BUDGET_USD:-0.50}")
   # Expanded below as ${budget_args[@]+"${budget_args[@]}"}, not "${budget_args[@]}".
@@ -298,12 +346,10 @@ ${prompt}"
   start=$(date +%s)
   # THE POINT OF THIS SCRIPT: the prompt goes over stdin. As an argv parameter
   # it hits cmux's 122,880-byte shim limit and dies at exit 2 in 0 seconds.
-  # stdout is discarded for the same reason the wrapper discards it (a model
-  # that echoes transcript content could spill session secrets); stderr is kept
-  # so a failure can say what it was. Both memory hooks are switched off for the
-  # same reason as in the wrapper: this is a headless Claude Code session of its
-  # own, and ccRecall's hooks would otherwise inject memories into it — and
-  # count each one as surfaced.
+  # Only the numeric cost may leave the private stdout capture. The result
+  # can echo transcript secrets. Keep stderr for failure diagnostics.
+  # Otherwise the memory hooks inject memories into this headless session
+  # and count each one as surfaced. Disable recursive extraction too.
   #
   # Effort and permissions match the wrapper's run too, for the reasons given
   # there: CLAUDE_CODE_EFFORT_LEVEL is set as a prefix because it outranks
@@ -311,9 +357,10 @@ ${prompt}"
   # thinking), and the run gets ccRecall's own MCP server, no built-in tools and
   # an allowlist instead of --dangerously-skip-permissions.
   mcp_config=$(_ccrecall_extract_mcp_config)
+  stdout_tmp=$(mktemp "${TMPDIR:-/tmp}/ccrecall-backfill.XXXXXXXX") || die "cannot create private stdout capture"
   extract_stderr=$(cd "$session_cwd" && printf '%s' "$full_prompt" |
-    CCRECALL_SESSION_START_STRATEGY=off CCRECALL_PROMPT_RECALL=off CLAUDE_CODE_EFFORT_LEVEL="$EFFORT" \
-    command claude -p \
+    CCRECALL_SESSION_START_STRATEGY=off CCRECALL_PROMPT_RECALL=off CCRECALL_HOOK_EXTRACT=off CLAUDE_CODE_EFFORT_LEVEL="$EFFORT" \
+    command claude -p --output-format json \
     --no-session-persistence \
     --model sonnet \
     ${budget_args[@]+"${budget_args[@]}"} \
@@ -322,8 +369,11 @@ ${prompt}"
     --tools "" \
     --allowedTools "mcp__ccrecall__recall_save,mcp__ccrecall__recall_query" \
     --permission-mode dontAsk \
-    --disable-slash-commands 2>&1 1>/dev/null)
+    --disable-slash-commands 2>&1 1>"$stdout_tmp")
   extract_exit=$?
+  cost_usd=$(jq -s 'if length == 1 then (.[0].total_cost_usd? | numbers) else null end' \
+    "$stdout_tmp" 2>/dev/null) || cost_usd=null
+  cleanup_stdout
   duration=$(( $(date +%s) - start ))
 
   extract_stderr=$(printf '%s' "$extract_stderr" \
@@ -354,11 +404,13 @@ ${prompt}"
     --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --arg sid "$session_id" \
     --arg pid "$project_id" \
+    --arg mode "$MODE" \
+    --argjson cost "${cost_usd:-null}" \
     --arg stderr "$extract_stderr" \
     --argjson exit "$extract_exit" \
     --argjson dur "$duration" \
     --argjson written "$written" \
-    '{ts:$ts,sessionId:$sid,projectId:$pid,mode:"backfill",exitCode:$exit,durationSec:$dur,stderr:$stderr,memoriesWritten:$written}' || :
+    '{ts:$ts,sessionId:$sid,projectId:$pid,mode:$mode,costUsd:$cost,exitCode:$exit,durationSec:$dur,stderr:$stderr,memoriesWritten:$written}' || :
 
   printf '\n'
 done

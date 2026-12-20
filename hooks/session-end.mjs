@@ -1,7 +1,13 @@
 #!/usr/bin/env node
-// ccRecall SessionEnd hook — harvests the just-ended session into memories.
+// ccRecall SessionEnd hook — marks the session ended and starts extraction for Orca chat.
 // Wired via ~/.claude/settings.json hooks.SessionEnd. Non-blocking.
+import { execFileSync, spawn } from 'node:child_process'
+import { closeSync, constants, fchmodSync, openSync, readlinkSync, writeSync } from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, URL } from 'node:url'
+import { CCRECALL_FILE_MODE, ensureCcrecallDir } from './lib/secure-dir.mjs'
 
 const PORT = Number(process.env.CCRECALL_PORT ?? 7749)
 const HOST = '127.0.0.1'
@@ -18,6 +24,101 @@ async function readStdin() {
 function sanitizeForLog(s) {
   // eslint-disable-next-line no-control-regex
   return String(s).replace(/[\r\n\x00-\x1f\x7f]/g, ' ')
+}
+
+function processInfo(pid) {
+  const output = execFileSync('/bin/ps', ['-ww', '-p', String(pid), '-o', 'ppid=,comm='], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 200,
+  })
+  const match = /^\s*(\d+)\s+(.+)$/.exec(output.trim())
+  if (!match) throw new Error('missing process information')
+  // Linux comm truncates names to 15 bytes. Never accept a prefix alone.
+  let name = path.basename(match[2])
+  if (process.platform === 'linux' && name === 'orca-provider-e') {
+    name = path.basename(readlinkSync(`/proc/${pid}/exe`))
+  }
+  return { ppid: Number(match[1]), name }
+}
+
+function isOrcaChat() {
+  try {
+    // Only skip wrappers between the hook and CC (which may itself be node).
+    // A shell *above* CC is significant: nested claude -p inherits Orca's env.
+    let cc = processInfo(process.ppid)
+    let shells = 0
+    while (['sh', 'bash', 'zsh', 'dash'].includes(cc.name)) {
+      if (shells === 2) return false
+      shells++
+      cc = processInfo(cc.ppid)
+    }
+    return processInfo(cc.ppid).name === 'orca-provider-exec'
+  } catch {
+    return false
+  }
+}
+
+function extractionSkipReason(sessionId) {
+  // Match scripts/backfill-extract.sh before handing it a positional argument.
+  if (typeof sessionId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(sessionId)) {
+    return 'invalid-uuid'
+  }
+  if (process.env.CCRECALL_HOOK_EXTRACT === 'off') return 'off'
+  if (process.env.CLAUDE_CODE_ENTRYPOINT !== 'orca') return 'entrypoint'
+  if ('ORCA_TERMINAL_HANDLE' in process.env) return 'worker'
+  if (!isOrcaChat()) return 'parent'
+}
+
+const skipMessages = {
+  'invalid-uuid': 'UUID required',
+  entrypoint: 'entrypoint is not orca',
+  parent: 'parent is not orca-provider-exec',
+}
+
+function extractionError(err) {
+  console.error(`[ccRecall] extraction launch failed: ${sanitizeForLog(err.message)}`)
+}
+
+function startExtraction(sessionId) {
+  const skip = extractionSkipReason(sessionId)
+  if (skip) {
+    console.error(`[ccRecall] skip extraction (${skipMessages[skip] ?? skip})`)
+    if (process.env.CLAUDE_CODE_ENTRYPOINT !== 'orca') return
+  }
+
+  const dir = path.join(os.homedir(), '.ccrecall')
+  ensureCcrecallDir(dir)
+  const log = path.join(dir, 'hook-extract.log')
+  // Repair existing files too, without following a symlink.
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  const fd = openSync(log, flags, CCRECALL_FILE_MODE)
+  try {
+    fchmodSync(fd, CCRECALL_FILE_MODE)
+    if (skip) {
+      const id = skip === 'invalid-uuid' ? 'invalid' : sessionId
+      writeSync(fd, `${new Date().toISOString()} ${id} ${skip}\n`)
+      return
+    }
+  } finally {
+    closeSync(fd)
+  }
+
+  const env = { ...process.env, CCRECALL_HOOK_EXTRACT: 'off' }
+  delete env.CLAUDE_CODE_ENTRYPOINT
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('ORCA_')) delete env[key]
+  }
+  // Test override for a stub, including live SessionEnd cancellation tests.
+  const script = process.env.CCRECALL_HOOK_EXTRACT_SCRIPT ||
+    fileURLToPath(new URL('../scripts/backfill-extract.sh', import.meta.url))
+
+  // Claude Code can cancel even a detached child. Let sh exit immediately
+  // so the background job is reparented before the hook waits on the daemon.
+  const child = spawn('/bin/sh', [
+    '-c', 'umask 077; "$1" --hook "$2" </dev/null >>"$3" 2>&1 &',
+    'ccrecall-hook', script, sessionId, log,
+  ], { detached: true, stdio: 'ignore', env })
+  child.on('error', extractionError)
+  child.unref()
 }
 
 function postSessionEnd(sessionId) {
@@ -53,15 +154,6 @@ function postSessionEnd(sessionId) {
           console.error(`[ccRecall] harvest failed ${res.statusCode}: ${sanitizeForLog(body.slice(0, 200))}`)
           resolve()
           return
-        }
-        try {
-          const parsed = JSON.parse(body)
-          if (Array.isArray(parsed.memoriesSaved) && parsed.memoriesSaved.length === 0) {
-            const reason = sanitizeForLog(String(parsed.reason ?? 'unknown'))
-            console.error(`[ccRecall] harvest yielded 0 memories (reason: ${reason}).`)
-          }
-        } catch {
-          // response wasn't JSON; already 200 so treat as success
         }
         resolve()
       })
@@ -107,6 +199,11 @@ async function main() {
   }
 
   console.error(`[ccRecall] harvest start (reason: ${reason})`)
+  try {
+    startExtraction(sessionId)
+  } catch (err) {
+    extractionError(err)
+  }
   await postSessionEnd(sessionId)
 }
 

@@ -37,16 +37,17 @@
   MCP recall_query/context ─────── WAL 直接開檔 ─────────────────────────────┐ │
                                                                             ↓ ↓
 寫（產生記憶）                                            SQLite + FTS5 ├── memories
-  ccrecall-extract wrapper → claude -p → MCP recall_save ──→            ├── memory_topics
-  手動 recall_save ────────────────────────────────→                    ├── knowledge_map
-                                                                        ├── injection_log
+  終端機 ccdm ──────────────────────────┐                               ├── memory_topics
+  Orca chat SessionEnd → backfill --hook┴→ claude -p → MCP recall_save →├── knowledge_map
+  手動 recall_save ────────────────────────────────→                    ├── injection_log
 索引（唯讀來源）                                                        └── sessions/messages
   ~/.claude/**/*.jsonl → watcher → scanner → parser → summarizer → indexer ↑
 ```
 
 ⚠️ **摘要引擎（summarizer）是規則式零成本，但記憶抽取（extraction）走 LLM**（`claude -p`，
-模型與 effort 以 `scripts/post-session-extract.sh` 為準）——兩件事，別混為一談。SessionEnd
-hook 只標記結束，不抽取；抽取只在 `ccrecall-extract`（zsh alias `ccdm`）收尾時跑。
+模型與 effort 見 `scripts/post-session-extract.sh` 和 `scripts/backfill-extract.sh`）。終端機
+session 由 `ccrecall-extract`（zsh alias `ccdm`）收尾時抽取。SessionEnd hook 除了標記結束，
+也會把 Orca chat 交給 `scripts/backfill-extract.sh --hook` 在背景抽取。
 
 ## 測試誠信
 
