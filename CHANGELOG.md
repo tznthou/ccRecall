@@ -11,6 +11,16 @@ more like an iteration counter than a strict SemVer major).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Background extraction for Orca chat** — SessionEnd starts a Sonnet run
+  before notifying the daemon. Set `CCRECALL_HOOK_EXTRACT=off` to disable it.
+  Workers and terminal sessions skip this step. Hook and backfill runs record
+  costs in `extract.log.jsonl`. New hook runs stop when recorded hook costs
+  reach `CCRECALL_HOOK_DAILY_CAP_USD` (default $2 per local day).
+
 ## [0.12.0] — 2026-12-13
 
 ### Added

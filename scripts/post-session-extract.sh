@@ -351,9 +351,9 @@ ccrecall-extract() {
   local permission_mode
   permission_mode=$(_ccrecall_permission_mode)
   if [ -n "$permission_mode" ]; then
-    CCRECALL_SESSION_START_STRATEGY=startup-v1 claude --permission-mode "$permission_mode" "$@"
+    CCRECALL_SESSION_START_STRATEGY=startup-v1 CCRECALL_HOOK_EXTRACT=off claude --permission-mode "$permission_mode" "$@"
   else
-    CCRECALL_SESSION_START_STRATEGY=startup-v1 claude --dangerously-skip-permissions "$@"
+    CCRECALL_SESSION_START_STRATEGY=startup-v1 CCRECALL_HOOK_EXTRACT=off claude --dangerously-skip-permissions "$@"
   fi
   local claude_exit=$?
 
@@ -743,7 +743,7 @@ ${prompt}"
     trap 'command rm -f -- "$stdout_tmp" 2>/dev/null; exit 130' INT
     trap 'command rm -f -- "$stdout_tmp" 2>/dev/null; exit 143' TERM
     builtin printf '%s' "$full_prompt" |
-      CCRECALL_SESSION_START_STRATEGY=off CCRECALL_PROMPT_RECALL=off CLAUDE_CODE_EFFORT_LEVEL="$effort" \
+      CCRECALL_SESSION_START_STRATEGY=off CCRECALL_PROMPT_RECALL=off CCRECALL_HOOK_EXTRACT=off CLAUDE_CODE_EFFORT_LEVEL="$effort" \
       command claude -p \
       --no-session-persistence \
       --model sonnet \

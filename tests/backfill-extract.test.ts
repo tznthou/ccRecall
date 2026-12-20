@@ -37,7 +37,7 @@
 // ever proving bash accepts it.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, rm, mkdir, writeFile, readFile, chmod, access, symlink } from 'node:fs/promises'
+import { mkdtemp, rm, mkdir, writeFile, readFile, chmod, access, symlink, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 
@@ -83,6 +83,10 @@ printf '%s\\t%s\\n' "\${CCRECALL_SESSION_START_STRATEGY-<unset>}" "\${CCRECALL_P
   > "\${STUB_OUT}/hooks.env"
 printf '%s\\n' "\${CLAUDE_CODE_EFFORT_LEVEL-<unset>}" > "\${STUB_OUT}/effort.env"
 cat > "\${STUB_OUT}/stdin.txt"
+printf '%s' "\${CCRECALL_HOOK_EXTRACT-<unset>}" > "$STUB_OUT/extract.env"
+find "$TMPDIR" -type f -perm 0600 > "$STUB_OUT/captures"
+printf '%s' "$STUB_RESPONSE"
+if [ -n "$STUB_INTERRUPT" ]; then kill -TERM "$STUB_INTERRUPT"; fi
 if [ -n "\${STUB_DB:-}" ]; then
   sqlite3 "\${STUB_DB}" \\
     "INSERT INTO memories (session_id, content, origin) VALUES ('\${STUB_SESSION_ID}', 'stub memory', 'agent-inferred');"
@@ -120,6 +124,7 @@ describe('backfill-extract.sh', () => {
     // cwd off the transcript" and "fell back to $PWD" cannot look the same.
     runFrom = path.join(home, 'run-from')
 
+    await mkdir(path.join(home, 'tmp'))
     await mkdir(stubBin)
     await mkdir(stubOut)
     await mkdir(runFrom)
@@ -153,6 +158,12 @@ describe('backfill-extract.sh', () => {
       PATH: `${stubBin}:${process.env.PATH}`,
       CCRECALL_EXTRACT_LOG: logPath,
       CCRECALL_DB_PATH: dbPath,
+      TMPDIR: path.join(home, 'tmp'),
+      CCRECALL_HOOK_DAILY_CAP_USD: '',
+      CCRECALL_HOOK_EXTRACT: 'on',
+      STUB_RESPONSE: '',
+      STUB_INTERRUPT: '',
+      TZ: 'Asia/Taipei',
       STUB_OUT: stubOut,
       STUB_DB: dbPath,
       STUB_SESSION_ID: SESSION_ID,
@@ -196,6 +207,92 @@ describe('backfill-extract.sh', () => {
     if (cwd) o.cwd = cwd
     return JSON.stringify(o)
   }
+
+  it.each([
+    ['hook', '{"total_cost_usd":0.12,"result":"secret"}', 0.12],
+    ['backfill', '{"total_cost_usd":0.12,"result":"secret"}', 0.12],
+    ['hook', 'not JSON secret', null],
+    ['backfill', '{"total_cost_usd":"secret"}', null],
+  ] as const)('records %s cost privately from %s and disables recursive extraction', async (mode, response, costUsd) => {
+    await writeTranscript([msg('fixture', runFrom)])
+    const args = mode === 'hook' ? ['--hook', SESSION_ID] : [SESSION_ID]
+    const r = runScript(args, isolatedEnv({ STUB_RESPONSE: response }))
+    expect(r.status, r.stderr).toBe(0)
+    const log = await readFile(logPath, 'utf8')
+    expect(log + r.stdout + r.stderr).not.toContain('secret')
+    expect(JSON.parse(log)).toMatchObject({ mode, sessionId: SESSION_ID, costUsd })
+    const argv = (await readFile(path.join(stubOut, 'argv.nul'), 'utf8')).split('\0')
+    expect(argv).toContain('--output-format')
+    expect(argv[argv.indexOf('--output-format') + 1]).toBe('json')
+    expect(await readFile(path.join(stubOut, 'extract.env'), 'utf8')).toBe('off')
+    expect((await readFile(path.join(stubOut, 'captures'), 'utf8')).trim()).not.toBe('')
+    expect(await readdir(path.join(home, 'tmp'))).toEqual([])
+  })
+
+  it('cleans up captured stdout on TERM', async () => {
+    await writeTranscript([msg('fixture', runFrom)])
+    const r = spawnSync(STOCK_BASH, ['-c', 'export STUB_INTERRUPT=$$; exec /bin/bash "$@"', '_', SCRIPT, SESSION_ID], {
+      env: isolatedEnv({ STUB_RESPONSE: 'secret' }), cwd: runFrom, timeout: 10_000, input: '',
+    })
+    expect(r.status === 143 || r.signal === 'SIGTERM').toBe(true)
+    expect((await readFile(path.join(stubOut, 'captures'), 'utf8')).trim()).not.toBe('')
+    expect(await readdir(path.join(home, 'tmp'))).toEqual([])
+  })
+
+  it.each(['invalid-uuid', 'no-transcript', 'existing-memories', 'empty-transcript'])(
+    'logs %s skips only in hook mode', async (skipped) => {
+      const sessionId = skipped === 'invalid-uuid' ? 'oops' : SESSION_ID
+      if (skipped !== 'no-transcript') await writeTranscript(skipped === 'empty-transcript' ? [] : [msg('fixture')])
+      if (skipped === 'existing-memories') {
+        expect(spawnSync('sqlite3', [dbPath, `INSERT INTO memories(session_id) VALUES ('${SESSION_ID}')`]).status).toBe(0)
+      }
+      expect(runScript([sessionId], isolatedEnv()).status).toBe(0)
+      await expect(access(logPath)).rejects.toThrow()
+      const r = runScript(['--hook', sessionId], isolatedEnv())
+      expect(r.status, r.stderr).toBe(0)
+      expect(JSON.parse(await readFile(logPath, 'utf8'))).toEqual({
+        ts: expect.any(String), sessionId, mode: 'hook', skipped,
+      })
+      await expect(access(path.join(stubOut, 'ran.txt'))).rejects.toThrow()
+    },
+  )
+
+  it.each([
+    ['default at limit', '', 1, 1, true],
+    ['decimal at limit', '0.80', 0.1, 0.7, true],
+    ['custom above limit', '0.50', 0.3, 0.3, true],
+    ['below limit', '0.50', 0.2, 0.2, false],
+  ] as const)('counts only local-day hook costs — %s', async (_, cap, first, second, limited) => {
+    await writeTranscript([msg('fixture', runFrom)])
+    // Taipei local midnight falls on the previous UTC date.
+    const day = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
+    const midnight = Date.parse(day + 'T00:00:00+08:00')
+    const row = (time: number, costUsd: number, mode = 'hook') =>
+      JSON.stringify({ ts: new Date(time).toISOString(), mode, costUsd })
+    await writeFile(logPath, [
+      row(midnight, first), 'garbage', row(midnight - 1, 99), row(midnight, 99, 'backfill'),
+      JSON.stringify(JSON.parse(row(midnight, 99)), null, 2), 'null', row(midnight + 86_399_000, second), '',
+    ].join('\n'))
+    const r = runScript(['--hook', SESSION_ID], isolatedEnv({ CCRECALL_HOOK_DAILY_CAP_USD: cap }))
+    expect(r.status, r.stderr).toBe(0)
+    const last = JSON.parse((await readFile(logPath, 'utf8')).trim().split('\n').at(-1)!)
+    if (limited) {
+      expect(last).toEqual({ ts: expect.any(String), sessionId: SESSION_ID, mode: 'hook', skipped: 'daily-cap' })
+      await expect(access(path.join(stubOut, 'ran.txt'))).rejects.toThrow()
+      expect(runScript([SESSION_ID], isolatedEnv({ CCRECALL_HOOK_DAILY_CAP_USD: cap })).status).toBe(0)
+    } else {
+      expect(last).toMatchObject({ mode: 'hook', exitCode: 0 })
+    }
+    await expect(access(path.join(stubOut, 'ran.txt'))).resolves.toBeUndefined()
+  })
+
+  it('treats a missing log as zero spend even with a zero daily cap', async () => {
+    await writeTranscript([msg('fixture')])
+    const r = runScript(['--hook', SESSION_ID], isolatedEnv({ CCRECALL_HOOK_DAILY_CAP_USD: '0' }))
+    expect(r.status, r.stderr).toBe(0)
+    expect(JSON.parse(await readFile(logPath, 'utf8')).skipped).toBe('daily-cap')
+    await expect(access(path.join(stubOut, 'ran.txt'))).rejects.toThrow()
+  })
 
   it('reaches claude under the stock /bin/bash with no ANTHROPIC_API_KEY', async () => {
     // Defect 1. Under bash 3.2 + `set -u`, expanding an EMPTY array as
@@ -364,6 +461,8 @@ describe('backfill-extract.sh', () => {
     expect(r.status, r.stderr).toBe(0)
     expect(r.stdout).toContain('# Usage')
     expect(r.stdout).toContain('--from-log-all')
+    expect(r.stdout).toContain('--hook')
+    expect(r.stdout).toContain('CCRECALL_HOOK_DAILY_CAP_USD')
     expect(r.stdout).toContain('CCRECALL_EXTRACT_EFFORT')
     expect(r.stdout).toContain('CCRECALL_EXTRACT_MAX_BUDGET_USD')
     expect(r.stdout.trimEnd()).toMatch(/raise it to run at max$/)

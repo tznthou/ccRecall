@@ -30,8 +30,15 @@ If the daemon is not running, hooks log a warning to stderr and exit cleanly —
 | Script | Claude Code Event | Action |
 |--------|------------------|--------|
 | `session-start.mjs` | `SessionStart` | GET `/memory/startup` with the project name (3-tier: cold + recent-confidence + FTS fallback), write matching memories to stdout (Claude prepends them to context) |
-| `session-end.mjs` | `SessionEnd` | POST `/session/end` to harvest the just-ended session into a memory |
+| `session-end.mjs` | `SessionEnd` | In Orca chat, start background Sonnet extraction unless `CCRECALL_HOOK_EXTRACT=off`. Then POST `/session/end` to mark the session ended and request reindexing if needed, even when extraction is disabled. |
 | `user-prompt-submit.mjs` | `UserPromptSubmit` | GET `/memory/prompt` with the prompt's topics, write related memories to stdout. Runs on **every** prompt — see the restraint notes below |
+
+Orca workers and terminal sessions skip hook extraction. The terminal wrapper
+handles its own extraction. Orca chat uses your Claude plan or API key and
+skips new runs once recorded hook costs reach `CCRECALL_HOOK_DAILY_CAP_USD`
+(default $2 per local day). Runs already in progress can take the total over
+that limit. See `~/.ccrecall/hook-extract.log` for diagnostics and
+`~/.ccrecall/extract.log.jsonl` for costs and skip reasons.
 
 ## Finding the Hook Scripts
 
@@ -112,7 +119,7 @@ echo '{"session_id":"test-session","hook_event_name":"SessionEnd","reason":"othe
   | node "$HOOKS_DIR/session-end.mjs"
 ```
 
-With the daemon running, this POSTs to `/session/end`. Success is silent; failures go to stderr.
+With the daemon running, this POSTs to `/session/end`. The hook prints diagnostics to stderr.
 
 Live-tail the daemon log to watch real hook invocations land:
 
