@@ -95,6 +95,9 @@ describe('migration v28', () => {
 
 describe('opening a pre-v28 file while another process is writing to it', () => {
   const HOLD_MS = 1000
+  const MAX_ATTEMPTS = 3
+  /** Room for every attempt; a normal run needs one. */
+  const TIMEOUT_MS = 30_000
 
   /** Another process runs `sql` in a write transaction and holds it for HOLD_MS.
    *  Resolves once the lock is held; the returned function gives the time at
@@ -128,33 +131,39 @@ describe('opening a pre-v28 file while another process is writing to it', () => 
     })
   }
 
-  /** Opens during the hold. The order start < release <= end is what shows the
-   *  open met the lock and waited, with no guess about how long that takes. */
+  /** Opens a v27 file during the hold. The order start < release <= end is what
+   *  shows the open met the lock and waited, with no guess about how long that
+   *  takes. If this process stalled past the release, the attempt proves nothing
+   *  and is repeated on a new file; never meeting the lock is a failure. */
   async function openDuring(sql: string): Promise<Database> {
-    const released = await holdWriteLock(sql)
-    const start = Date.now()
-    let db: Database | undefined
-    let failure: unknown
-    try { db = new Database(dbPath) } catch (err) { failure = err }
-    const end = Date.now()
-    const releasedAt = await released()
-    if (!db) throw failure
-    expect(start).toBeLessThan(releasedAt)
-    expect(end).toBeGreaterThanOrEqual(releasedAt)
-    return db
-  }
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      dbPath = path.join(tmpDir, `attempt-${attempt}.db`)
+      new Database(dbPath).close()
+      rewind(TO_V27)
 
-  beforeEach(() => {
-    new Database(dbPath).close()
-    rewind(TO_V27)
-  })
+      const released = await holdWriteLock(sql)
+      const start = Date.now()
+      let db: Database | undefined
+      let failure: unknown
+      try { db = new Database(dbPath) } catch (err) { failure = err }
+      const end = Date.now()
+      const releasedAt = await released()
+      if (!db) throw failure
+      if (start < releasedAt) {
+        expect(end).toBeGreaterThanOrEqual(releasedAt)
+        return db
+      }
+      db.close()
+    }
+    throw new Error(`the open never met the lock in ${MAX_ATTEMPTS} attempts`)
+  }
 
   it('waits for the lock and then migrates', async () => {
     const db = await openDuring('CREATE TABLE _contender (x)')
     expect(db.getSchemaVersion()).toBe(28)
     expect(db.rawAll('SELECT original_content FROM memories')).toEqual([])
     db.close()
-  })
+  }, TIMEOUT_MS)
 
   it('does not run v28 again when the other process was the one migrating', async () => {
     // Uncommitted, so this side still reads version 27 before it waits.
@@ -164,7 +173,7 @@ describe('opening a pre-v28 file while another process is writing to it', () => 
     expect(db.rawAll('SELECT description FROM schema_version WHERE version = 28'))
       .toEqual([{ description: 'by the other process' }])
     db.close()
-  })
+  }, TIMEOUT_MS)
 
   it('skips a migration that was applied after the version was first read', () => {
     new Database(dbPath).close()

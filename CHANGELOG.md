@@ -28,10 +28,12 @@ more like an iteration counter than a strict SemVer major).
   text back this way: it was already overwritten. (#85)
 
   Restart the daemon first, as soon as the upgrade finishes: `ccmem
-  install-daemon` on macOS; elsewhere, restart it the way you started it. The
-  first process to open the database on the new version updates it, and until
-  that happens an old daemon still discards the text it compresses. From then on
-  the database itself keeps the text, even when a process still running the old
+  install-daemon` on macOS; elsewhere, restart it the way you started it.
+  `install-daemon` takes `CCRECALL_DB_PATH` and `CCRECALL_PORT` from the current
+  shell and falls back to the defaults, so set any custom value first. The first
+  process to open the database on the new version updates it, and until that
+  happens an old daemon still discards the text it compresses. From then on the
+  database itself keeps the text, even when a process still running the old
   version does the compressing. Then restart your Claude Code sessions: one that
   was open before the upgrade keeps its old MCP server, which cannot open a
   memory by its key.
@@ -42,9 +44,11 @@ more like an iteration counter than a strict SemVer major).
   save replaced a memory just after the daemon had picked it for compression, a
   summary of the old text was written over the new text. The daemon now skips a
   memory that changed after it was read, and does the same before deleting one.
+  An old daemon still overwrites or deletes such a memory until you restart it.
 - **Opening the database during an upgrade waits its turn.** If another process
   was writing at that moment, or was applying the same upgrade, the open failed
-  at once with "database is locked" or a constraint error.
+  at once with "database is locked" or a constraint error. It now waits up to 5
+  seconds before failing.
 - **`recall_query` can now open a memory by its key.** Injected excerpts end
   with "recall_query a [key] for the full text", but keys were never searchable,
   so following that found nothing, and any result was clipped to 150 characters

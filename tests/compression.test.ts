@@ -284,15 +284,57 @@ describe('CompressionPipeline.runOnce() — a save lands after the candidates ar
     expect(rowOf(id).compression_level).toBe(2)
   })
 
-  it('does not delete a memory that was just rewritten', () => {
+  function addSessions(...ids: string[]): void {
     db.upsertProject('p', 'P')
-    db.rawExec("INSERT INTO sessions (id, project_id, file_path) VALUES ('s', 'p', '/tmp/s.jsonl')")
-    const id = save('old text', 's')
+    for (const s of ids) {
+      db.rawExec(`INSERT INTO sessions (id, project_id, file_path, summary_text)
+                  VALUES ('${s}', 'p', '/tmp/${s}.jsonl', 'summary of ${s}')`)
+    }
+  }
+  /** Old enough to be deleted on the next pass. */
+  function saveExpired(content: string, sessionId: string): number {
+    const id = save(content, sessionId)
     db.rawExec(`UPDATE memories SET compression_level = 2, created_at = datetime('now', '-70 days') WHERE id = ${id}`)
+    return id
+  }
+
+  it('does not write one session\'s summary into a memory re-saved under another', () => {
+    addSessions('s1', 's2')
+    const id = save('same text', 's1')
+    db.rawExec(`UPDATE memories SET created_at = datetime('now', '-10 days') WHERE id = ${id}`)
+    // Level stays 0 and the text is identical: only the session tells them apart.
+    afterCandidatesRead(() => save('same text', 's2'))
+
+    expect(pipe.runOnce()).toEqual({ scanned: 1, compressed: 0, deleted: 0, skipped: 1, errors: 0 })
+    expect(rowOf(id)).toEqual({ content: 'same text', compression_level: 0, original_content: null })
+  })
+
+  it('does not delete a memory that was just rewritten', () => {
+    addSessions('s')
+    const id = saveExpired('old text', 's')
     afterCandidatesRead(() => save('new text', 's'))
 
     expect(pipe.runOnce()).toEqual({ scanned: 1, compressed: 0, deleted: 0, skipped: 1, errors: 0 })
     expect(rowOf(id).content).toBe('new text')
+  })
+
+  it('does not delete a memory that was just saved again with the same text', () => {
+    addSessions('s')
+    const id = saveExpired('same text', 's')
+    afterCandidatesRead(() => save('same text', 's'))
+
+    expect(pipe.runOnce()).toEqual({ scanned: 1, compressed: 0, deleted: 0, skipped: 1, errors: 0 })
+    expect(rowOf(id)).toMatchObject({ content: 'same text', compression_level: 0 })
+  })
+
+  it('does not delete a memory whose session changed', () => {
+    addSessions('s1', 's2')
+    const id = saveExpired('same text', 's1')
+    // Raw SQL because a save also resets the level, which would hide this check.
+    afterCandidatesRead(() => db.rawExec(`UPDATE memories SET session_id = 's2' WHERE id = ${id}`))
+
+    expect(pipe.runOnce()).toEqual({ scanned: 1, compressed: 0, deleted: 0, skipped: 1, errors: 0 })
+    expect(rowOf(id).content).toBe('same text')
   })
 })
 

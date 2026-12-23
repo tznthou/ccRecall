@@ -202,8 +202,14 @@ export interface CompressionCandidate {
   hasSiblingMemories: boolean
 }
 
-/** What a caller read from a row, to make a later write conditional on it. */
-export type MemorySnapshot = Pick<CompressionCandidate, 'content' | 'compressionLevel'>
+/** What a caller read from a row, to make a later write conditional on it.
+ *  The session counts too: a memory saved again with the same text under another
+ *  session must not receive the first session's summary. */
+export type MemorySnapshot = Pick<CompressionCandidate, 'content' | 'compressionLevel' | 'sessionId'>
+
+/** `IS`, not `=`: a manual memory has no session, and NULL = NULL is not true. */
+const STILL_AS_READ = 'AND content = ? AND compression_level = ? AND session_id IS ?'
+const snapshotParams = (s: MemorySnapshot) => [s.content, s.compressionLevel, s.sessionId]
 
 /** A memory found by key, with what the reader needs to judge it. */
 export type KeyedMemory = Memory & { projectId: string | null; compressed: boolean }
@@ -2537,8 +2543,8 @@ export class Database {
   deleteMemory(id: number, expected?: MemorySnapshot): boolean {
     const info = this.db.prepare(`
       DELETE FROM memories
-      WHERE id = ? AND content = COALESCE(?, content) AND compression_level = COALESCE(?, compression_level)
-    `).run(id, expected?.content ?? null, expected?.compressionLevel ?? null)
+      WHERE id = ? ${expected ? STILL_AS_READ : ''}
+    `).run(id, ...(expected ? snapshotParams(expected) : []))
     return info.changes > 0
   }
 
@@ -2558,8 +2564,8 @@ export class Database {
     const info = this.db.prepare(`
       UPDATE memories
       SET content = ?, compression_level = ?, compressed_at = ?
-      WHERE id = ? AND content = COALESCE(?, content) AND compression_level = COALESCE(?, compression_level)
-    `).run(content, level, compressedAt, id, expected?.content ?? null, expected?.compressionLevel ?? null)
+      WHERE id = ? ${expected ? STILL_AS_READ : ''}
+    `).run(content, level, compressedAt, id, ...(expected ? snapshotParams(expected) : []))
     return info.changes > 0
   }
 
