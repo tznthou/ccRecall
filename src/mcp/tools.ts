@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import * as z from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import type { Database, MemoryOrigin } from '../core/database.js'
+import type { Database, KeyedMemory, MemoryOrigin } from '../core/database.js'
 import { normaliseMessageUuid } from '../core/database.js'
 import { MemoryService } from '../core/memory-service.js'
 import type { Memory, MemoryType, KnowledgeDepth } from '../core/types.js'
 import { deriveDepth } from '../core/types.js'
 import { normalizeTopicKey, extractTopicsFromContent } from '../core/topic-extractor.js'
 import {
+  applyRowBudget,
   approximateTokens,
   truncateToChars,
   DEFAULT_MAX_TOKENS,
@@ -36,7 +37,7 @@ function textError(prefix: string, err: unknown): McpTextResult {
 }
 
 const recallQueryInput = {
-  query: z.string().min(1).describe('FTS5 search query (keywords or phrase)'),
+  query: z.string().min(1).describe('FTS5 search query (keywords or phrase), or one exact memory key to read all that is stored of it'),
   projectId: z.string().min(1).describe(
     'Project ID: the cwd with EVERY character outside [A-Za-z0-9] replaced by "-", ' +
     'one dash per character. Spaces, dots, underscores and CJK all become dashes, ' +
@@ -46,7 +47,7 @@ const recallQueryInput = {
   ),
   limit: z.number().int().positive().max(50).optional().describe('Max results (default 10, max 50)'),
   maxTokens: z.number().int().positive().max(2000).optional().describe(
-    `Approximate total output token budget (default ${DEFAULT_MAX_TOKENS}). Results are truncated with per-row ellipsis and a trailer so clipping is always visible.`,
+    `Approximate total output token budget (default ${DEFAULT_MAX_TOKENS}). Results are truncated with per-row ellipsis and a trailer so clipping is always visible. An exact-key lookup is not truncated unless you set this.`,
   ),
 }
 
@@ -92,6 +93,46 @@ export function formatMemories(
   return { text: taken.join('\n'), emittedIds: takenIds }
 }
 
+/** The key a query names, or null when it is an ordinary search.
+ *
+ *  Accepts the handle as the hooks print it (`[key: slug]`). A bare word never
+ *  counts: it is far more likely a search term, and treating it as a key would
+ *  let one memory filed under `apache` replace every result for "apache". */
+function parseKeyQuery(query: string): string | null {
+  const key = query.trim().replace(/^\[(?:key:\s*)?([^\]]+)\]$/, '$1').trim()
+  return /[-_]/.test(key) && !/\s/.test(key) ? key : null
+}
+
+const KEY_CUT_NOTE = '(cut to fit maxTokens — repeat without maxTokens for the rest)'
+const COMPRESSED_NOTE = '(compressed: original text no longer stored)'
+
+/** Key lookups return everything stored. The caller has already seen the
+ *  excerpt and is asking for the rest, so the per-row cap and default budget
+ *  that keep search results short would hand back the same excerpt again.
+ *
+ *  Stored is not always whole: compression replaces old content with a short
+ *  summary, and that has to be said or the remnant reads as the full memory. */
+function formatKeyedMemories(
+  memories: KeyedMemory[],
+  currentProjectId: string,
+  maxTokens?: number,
+): FormattedResult {
+  const render = (content: string, m: KeyedMemory): string => {
+    const conf = m.confidence !== 1 ? ` (conf ${m.confidence.toFixed(2)})` : ''
+    const from = m.projectId === currentProjectId ? '' : ` (${m.projectId ? `project: ${m.projectId}` : 'global'})`
+    const compressed = m.compressed ? ` ${COMPRESSED_NOTE}` : ''
+    return `- [${m.type}]${conf}${from}${compressed} ${content}`
+  }
+  const { emitted, droppedCount, truncated } = applyRowBudget(memories, maxTokens ?? Infinity, Infinity, {
+    costOf: (content, m) => approximateTokens(render(content, m)) + 1,
+    reservedTokens: approximateTokens(KEY_CUT_NOTE),
+    minimumOneRow: true,
+  })
+  const lines = emitted.map(m => render(m.content, m))
+  if (truncated || droppedCount > 0) lines.push(KEY_CUT_NOTE)
+  return { text: lines.join('\n'), emittedIds: emitted.map(m => m.id) }
+}
+
 export function recallQueryHandler(
   db: Database,
   memoryService: MemoryService,
@@ -99,8 +140,11 @@ export function recallQueryHandler(
 ): McpTextResult {
   const limit = args.limit ?? 10
   try {
-    const memories = db.queryMemories(args.query, limit, args.projectId)
-    const { text, emittedIds } = formatMemories(memories, args.query, args.maxTokens)
+    const key = parseKeyQuery(args.query)
+    const keyed = key ? db.getMemoriesByKey(key, args.projectId, limit) : []
+    const { text, emittedIds } = keyed.length > 0
+      ? formatKeyedMemories(keyed, args.projectId, args.maxTokens)
+      : formatMemories(db.queryMemories(args.query, limit, args.projectId), args.query, args.maxTokens)
     // Phase 4c: touch only memories that actually reached the caller.
     // Budget-dropped rows are not "surfaced" — bumping their access_count
     // would skew decay / compression toward unused content.
@@ -408,6 +452,12 @@ export function registerTools(server: McpServer, db: Database): void {
         'the result set at all. "No memories found" therefore means "nothing in',
         'this project", NOT "this knowledge does not exist". A principle learned',
         'in another project will never appear here, however relevant it is.',
+        '',
+        'EXCEPTION — reading one memory in full: when injected context shows',
+        '`[key: some-slug]`, pass that key alone as the query. It returns all',
+        'that is stored instead of an excerpt, from whichever project holds it.',
+        'Old memories may be marked "compressed": only a short summary is left,',
+        'so do not treat it as the complete reasoning.',
         '',
         'USE THIS WHEN:',
         '- The user references past work ("what did we decide", "last time",',
