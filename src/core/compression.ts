@@ -14,6 +14,10 @@ import { scrubErrorMessage } from './log-safe.js'
  * memories (summary_text describes the whole session, not one memory within
  * it) fall back to syntactic truncation.
  *
+ * Compression shortens `content`, which search and injection read. The text it
+ * replaces at L0 → L1 stays in `original_content`, served only by key lookup
+ * (Database.getMemoriesByKey). Auto-delete removes both.
+ *
  * Auto-delete at L2 applies only to session-backed memories (`session_id IS NOT NULL`)
  * — a user's manual memory is treated as an explicit intent and capped at L2.
  */

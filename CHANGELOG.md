@@ -20,6 +20,12 @@ more like an iteration counter than a strict SemVer major).
   Workers and terminal sessions skip this step. Hook and backfill runs record
   costs in `extract.log.jsonl`. New hook runs stop when recorded hook costs
   reach `CCRECALL_HOOK_DAILY_CAP_USD` (default $2 per local day).
+- **Compression now keeps the original text.** Compressing an old memory used to
+  overwrite it with a short summary. The full text is now stored next to the
+  summary, and opening the memory by its key in `recall_query` returns it. Search
+  and injected context still use the summary, and old memories are still deleted
+  on the same schedule. Memories compressed before this version cannot get their
+  text back this way: it was already overwritten. (#85)
 
 ### Fixed
 
@@ -27,9 +33,9 @@ more like an iteration counter than a strict SemVer major).
   with "recall_query a [key] for the full text", but keys were never searchable,
   so following that found nothing, and any result was clipped to 150 characters
   anyway. Passing a key as the whole query now returns everything stored for that
-  memory, including one that belongs to another project. Older memories that
-  compression has already shortened are marked as compressed: their original text
-  is no longer stored. Keyword search is unchanged. Restart Claude Code sessions
+  memory, including one that belongs to another project. Memories that an earlier
+  version already compressed are marked as compressed: their original text is no
+  longer stored. Keyword search is unchanged. Restart Claude Code sessions
   after upgrading so they load the new MCP server.
 
 ## [0.12.0] — 2026-12-13

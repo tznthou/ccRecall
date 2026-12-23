@@ -945,6 +945,17 @@ const migrations: Migration[] = [
       db.exec("UPDATE subagent_sessions SET file_mtime = NULL WHERE ended_at >= '2026-10-14'")
     },
   },
+  {
+    version: 28,
+    description: 'memories.original_content: keep the text compression overwrites',
+    up: (db) => {
+      const cols = db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
+      if (cols.some(c => c.name === 'original_content')) return
+      // No backfill. Rows already compressed have lost their text, and copying
+      // the stub here would present it as the original. NULL says it is gone.
+      db.exec('ALTER TABLE memories ADD COLUMN original_content TEXT')
+    },
+  },
 ]
 
 export class Database {
@@ -2039,7 +2050,8 @@ export class Database {
 
           this.db.prepare(`
             UPDATE memories
-            SET content = ?, confidence = ?, type = ?, origin = ?,
+            SET content = ?, original_content = NULL,
+                confidence = ?, type = ?, origin = ?,
                 session_id = COALESCE(?, session_id),
                 message_id = COALESCE(?, message_id),
                 access_count = 0, last_accessed = NULL,
@@ -2107,18 +2119,36 @@ export class Database {
    *  lookup would refuse handles this service handed out itself. A key is only
    *  unique per project, hence a list.
    *
-   *  `compressed` means the content is what the compression pipeline left: it
-   *  overwrites in place, so the original text is not recoverable from here. */
+   *  A compressed memory comes back with its original text when that was kept.
+   *  `compressed` means it was not (compressed before v28), so the content is
+   *  only the stub the pipeline left.
+   *
+   *  original_content counts only while compression_level > 0. On a level-0 row
+   *  it can be stale: an MCP server still running a pre-v28 version upserts
+   *  content and resets the level without clearing it. */
   getMemoriesByKey(key: string, projectId: string, limit: number): KeyedMemory[] {
     const rows = this.db.prepare(`
-      SELECT id, session_id, message_id, content, type, confidence, key, created_at, project_id, compression_level
+      SELECT id, session_id, message_id, content, type, confidence, key, created_at, project_id,
+             compression_level, original_content
       FROM memories
       WHERE key = ?
       ORDER BY CASE WHEN project_id = ? THEN 0 WHEN project_id IS NULL THEN 1 ELSE 2 END,
                created_at DESC, id DESC
       LIMIT ?
-    `).all(key, projectId, limit) as Array<MemoryRow & { project_id: string | null; compression_level: number }>
-    return rows.map(r => ({ ...mapMemoryRow(r), projectId: r.project_id, compressed: r.compression_level > 0 }))
+    `).all(key, projectId, limit) as Array<MemoryRow & {
+      project_id: string | null
+      compression_level: number
+      original_content: string | null
+    }>
+    return rows.map(r => {
+      const original = r.compression_level > 0 ? r.original_content : null
+      return {
+        ...mapMemoryRow(r),
+        content: original ?? r.content,
+        projectId: r.project_id,
+        compressed: r.compression_level > 0 && original === null,
+      }
+    })
   }
 
   queryMemories(query: string, limit: number, projectId?: string | null): Memory[] {
@@ -2478,11 +2508,17 @@ export class Database {
   }
 
   /** Phase 4b: Update memory content and stamp compression metadata atomically.
-   *  memories_au trigger syncs memories_fts. Used by the compression pipeline. */
+   *  memories_au trigger syncs memories_fts. Used by the compression pipeline.
+   *
+   *  Leaving level 0 is the only moment content is still the original, so that
+   *  is when it is kept. Not COALESCE(original_content, content): that would
+   *  keep a stale value left on a level-0 row (see getMemoriesByKey), and would
+   *  store the stub as the original for rows compressed before v28. */
   updateMemoryContent(id: number, content: string, level: number, compressedAt: string): boolean {
     const info = this.db.prepare(`
       UPDATE memories
-      SET content = ?, compression_level = ?, compressed_at = ?
+      SET original_content = CASE WHEN compression_level = 0 THEN content ELSE original_content END,
+          content = ?, compression_level = ?, compressed_at = ?
       WHERE id = ?
     `).run(content, level, compressedAt, id)
     return info.changes > 0
