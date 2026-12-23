@@ -2096,6 +2096,25 @@ export class Database {
     return Number(info.lastInsertRowid)
   }
 
+  /** Every memory filed under exactly this key, in any project: the given
+   *  project's first, then global, then the rest (newest first).
+   *
+   *  Deliberately not project-scoped, unlike queryMemories. SessionStart
+   *  surfaces other projects' memories together with their keys, so a scoped
+   *  lookup would refuse handles this service handed out itself. A key is only
+   *  unique per project, hence a list. */
+  getMemoriesByKey(key: string, projectId: string, limit: number): Array<Memory & { projectId: string | null }> {
+    const rows = this.db.prepare(`
+      SELECT id, session_id, message_id, content, type, confidence, key, created_at, project_id
+      FROM memories
+      WHERE key = ?
+      ORDER BY CASE WHEN project_id = ? THEN 0 WHEN project_id IS NULL THEN 1 ELSE 2 END,
+               created_at DESC, id DESC
+      LIMIT ?
+    `).all(key, projectId, limit) as Array<MemoryRow & { project_id: string | null }>
+    return rows.map(r => ({ ...mapMemoryRow(r), projectId: r.project_id }))
+  }
+
   queryMemories(query: string, limit: number, projectId?: string | null): Memory[] {
     const rawQuery = query
     const q = Database.fts5QuoteOrJoin(query)
