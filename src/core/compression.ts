@@ -140,12 +140,13 @@ export class CompressionPipeline {
     stats.scanned = candidates.length
     for (const c of candidates) {
       try {
+        // An MCP server can save over a row after it was read here. Passing `c`
+        // makes the write a no-op then, so new text is never replaced by a stub
+        // of the old; the row is judged afresh on a later pass.
         const action = planTransition(c)
-        if (action.kind === 'compress') {
-          this.svc.updateContent(c.id, action.newContent, action.toLevel)
+        if (action.kind === 'compress' && this.svc.updateContent(c.id, action.newContent, action.toLevel, c)) {
           stats.compressed++
-        } else if (action.kind === 'delete') {
-          this.svc.delete(c.id)
+        } else if (action.kind === 'delete' && this.svc.delete(c.id, c)) {
           stats.deleted++
         } else {
           stats.skipped++

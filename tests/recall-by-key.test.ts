@@ -97,6 +97,12 @@ describe('recall_query by exact key', () => {
     content: string; original_content: string | null; compression_level: number
   }>(`SELECT content, original_content, compression_level FROM memories WHERE id = ${id}`)[0]
 
+  // Two statements: the first fires the v28 trigger, which captures the text.
+  const fakePreV28Compressed = (id: number, level: number): void => {
+    db.rawExec(`UPDATE memories SET compression_level = ${level} WHERE id = ${id}`)
+    db.rawExec(`UPDATE memories SET original_content = NULL WHERE id = ${id}`)
+  }
+
   it('returns the original text of a compressed memory, at both levels', () => {
     const original = `Do X. ${'evidence '.repeat(60)}THE-REASON`
     const id = save('old-decision-key', original, 'proj-a')
@@ -118,7 +124,7 @@ describe('recall_query by exact key', () => {
   // sentence that is left reads as the whole memory.
   it('marks a compressed memory whose original text was never kept', () => {
     const id = save('old-decision-key', 'Do X. evidence...', 'proj-a')
-    db.rawExec(`UPDATE memories SET compression_level = 1, original_content = NULL WHERE id = ${id}`)
+    fakePreV28Compressed(id, 1)
     const text = ask('old-decision-key')
     expect(text).toContain('Do X. evidence...')
     expect(text).toContain('compressed: original text no longer stored')
@@ -126,15 +132,15 @@ describe('recall_query by exact key', () => {
 
   it('does not pass a stub off as the original when an old L1 row moves to L2', () => {
     const id = save('old-decision-key', `Do X. ${'evidence '.repeat(16)}`, 'proj-a')
-    db.rawExec(`UPDATE memories SET compression_level = 1, original_content = NULL WHERE id = ${id}`)
+    fakePreV28Compressed(id, 1)
     compressOnce()
     expect(stored(id).compression_level).toBe(2)
     expect(stored(id).original_content).toBeNull()
     expect(ask('old-decision-key')).toContain('compressed: original text no longer stored')
   })
 
-  // An MCP server still running the previous version shares this file. Its
-  // upsert replaces content and resets the level, but leaves original_content.
+  // The triggers clear original_content when a row returns to level 0. This is
+  // the reader's own guard, for a value that got there some other way.
   it('ignores a stale original on an uncompressed row, and replaces it at the next compression', () => {
     const current = `New text. ${'evidence '.repeat(60)}NEW-REASON`
     const id = save('old-decision-key', current, 'proj-a')
@@ -145,6 +151,19 @@ describe('recall_query by exact key', () => {
     compressOnce()
     expect(stored(id).original_content).toBe(current)
     expect(ask('old-decision-key')).toContain(current)
+  })
+
+  it('returns a long original whole, and cuts it only when maxTokens is given', () => {
+    save('old-decision-key', LONG, 'proj-a')
+    compressOnce()
+    expect(ask('old-decision-key')).toContain(LONG)
+
+    const cut = ask('old-decision-key', { maxTokens: 200 })
+    // More than the 150-character stub, so the cut was made in the original.
+    expect(cut).toContain('記憶內容很長。'.repeat(20))
+    expect(cut).not.toContain('THE-CONCLUSION')
+    expect(cut).toContain('maxTokens')
+    expect(cut).not.toContain('compressed')
   })
 
   it('does not match keyword search on a word only the original has', () => {
@@ -159,7 +178,7 @@ describe('recall_query by exact key', () => {
   it('marks only the compressed one when several memories share a key', () => {
     const id = save('shared-key-name', 'clipped body...', 'proj-a')
     save('shared-key-name', 'intact body', 'proj-b')
-    db.rawExec(`UPDATE memories SET compression_level = 2 WHERE id = ${id}`)
+    fakePreV28Compressed(id, 2)
     const lines = ask('shared-key-name').split('\n')
     expect(lines.find(l => l.includes('clipped body'))).toContain('compressed')
     expect(lines.find(l => l.includes('intact body'))).not.toContain('compressed')

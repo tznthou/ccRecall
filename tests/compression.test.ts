@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import path from 'node:path'
 import os from 'node:os'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -244,6 +244,55 @@ describe('planTransition() — L2 content source', () => {
       expect(a.newContent).not.toBe('shared intent')
       expect(a.newContent.startsWith("this memory's own distinct content")).toBe(true)
     }
+  })
+})
+
+describe('CompressionPipeline.runOnce() — a save lands after the candidates are read', () => {
+  /** The MCP server is another process, so it can write between the pipeline's
+   *  read and its update. */
+  function afterCandidatesRead(write: () => void): void {
+    const read = db.getCompressionCandidates.bind(db)
+    vi.spyOn(db, 'getCompressionCandidates').mockImplementationOnce((limit) => {
+      const rows = read(limit)
+      write()
+      return rows
+    })
+  }
+  const save = (content: string, sessionId: string | null = null) => db.saveMemory({
+    sessionId, messageId: null, type: 'decision', content, confidence: 0.3, projectId: 'p', key: 'k',
+  })
+  const rowOf = (id: number) => db.rawAll<{
+    content: string; compression_level: number; original_content: string | null
+  }>(`SELECT content, compression_level, original_content FROM memories WHERE id = ${id}`)[0]
+
+  it('does not write the stub of the old text over the new text', () => {
+    const id = save('old text ' + 'x'.repeat(300))
+    db.rawExec(`UPDATE memories SET created_at = datetime('now', '-10 days') WHERE id = ${id}`)
+    afterCandidatesRead(() => save('new text'))
+
+    expect(pipe.runOnce()).toEqual({ scanned: 1, compressed: 0, deleted: 0, skipped: 1, errors: 0 })
+    expect(rowOf(id)).toEqual({ content: 'new text', compression_level: 0, original_content: null })
+  })
+
+  it('leaves the row alone when only its level changed', () => {
+    // Short enough that the stub equals the text, so content alone still matches.
+    const id = save('short')
+    db.rawExec(`UPDATE memories SET created_at = datetime('now', '-10 days') WHERE id = ${id}`)
+    afterCandidatesRead(() => db.rawExec(`UPDATE memories SET compression_level = 2 WHERE id = ${id}`))
+
+    expect(pipe.runOnce()).toMatchObject({ compressed: 0, skipped: 1 })
+    expect(rowOf(id).compression_level).toBe(2)
+  })
+
+  it('does not delete a memory that was just rewritten', () => {
+    db.upsertProject('p', 'P')
+    db.rawExec("INSERT INTO sessions (id, project_id, file_path) VALUES ('s', 'p', '/tmp/s.jsonl')")
+    const id = save('old text', 's')
+    db.rawExec(`UPDATE memories SET compression_level = 2, created_at = datetime('now', '-70 days') WHERE id = ${id}`)
+    afterCandidatesRead(() => save('new text', 's'))
+
+    expect(pipe.runOnce()).toEqual({ scanned: 1, compressed: 0, deleted: 0, skipped: 1, errors: 0 })
+    expect(rowOf(id).content).toBe('new text')
   })
 })
 
