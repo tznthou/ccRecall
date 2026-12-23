@@ -26,9 +26,11 @@ more like an iteration counter than a strict SemVer major).
 - **`recall_query` can now open a memory by its key.** Injected excerpts end
   with "recall_query a [key] for the full text", but keys were never searchable,
   so following that found nothing, and any result was clipped to 150 characters
-  anyway. Passing a key as the whole query now returns the full memory, including
-  one that belongs to another project. Keyword search is unchanged. Restart
-  Claude Code sessions after upgrading so they load the new MCP server.
+  anyway. Passing a key as the whole query now returns everything stored for that
+  memory, including one that belongs to another project. Older memories that
+  compression has already shortened are marked as compressed: their original text
+  is no longer stored. Keyword search is unchanged. Restart Claude Code sessions
+  after upgrading so they load the new MCP server.
 
 ## [0.12.0] — 2026-12-13
 

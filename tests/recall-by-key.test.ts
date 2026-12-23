@@ -10,6 +10,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { Database } from '../src/core/database.js'
 import { MemoryService } from '../src/core/memory-service.js'
+import { CompressionPipeline } from '../src/core/compression.js'
 import { recallQueryHandler } from '../src/mcp/tools.js'
 
 describe('recall_query by exact key', () => {
@@ -86,6 +87,32 @@ describe('recall_query by exact key', () => {
     expect(text).toContain('記憶內容很長')
     expect(text).not.toContain('THE-CONCLUSION')
     expect(text).toContain('maxTokens')
+  })
+
+  // Compression overwrites content in place, so for an old memory "everything
+  // stored" is a clipped sentence. Unmarked, it reads as the whole memory.
+  it('marks a compressed memory, whose original text is gone', () => {
+    save('old-decision-key', `Do X. ${'evidence '.repeat(60)}THE-REASON`, 'proj-a')
+    expect(ask('old-decision-key')).toContain('THE-REASON')
+    expect(ask('old-decision-key')).not.toContain('compressed')
+
+    const pipeline = new CompressionPipeline(db, svc)
+    for (const level of [1, 2]) {
+      db.rawExec(`UPDATE memories SET created_at = datetime('now', '-40 days'), last_accessed = NULL, access_count = 0`)
+      expect(pipeline.runOnce().compressed).toBe(1)
+      const text = ask('old-decision-key')
+      expect(text, `level ${level}`).not.toContain('THE-REASON')
+      expect(text, `level ${level}`).toContain('compressed: original text no longer stored')
+    }
+  })
+
+  it('marks only the compressed one when several memories share a key', () => {
+    const id = save('shared-key-name', 'clipped body...', 'proj-a')
+    save('shared-key-name', 'intact body', 'proj-b')
+    db.rawExec(`UPDATE memories SET compression_level = 2 WHERE id = ${id}`)
+    const lines = ask('shared-key-name').split('\n')
+    expect(lines.find(l => l.includes('clipped body'))).toContain('compressed')
+    expect(lines.find(l => l.includes('intact body'))).not.toContain('compressed')
   })
 
   it('leaves keyword search alone when a bare word happens to be a key', () => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import * as z from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import type { Database, MemoryOrigin } from '../core/database.js'
+import type { Database, KeyedMemory, MemoryOrigin } from '../core/database.js'
 import { normaliseMessageUuid } from '../core/database.js'
 import { MemoryService } from '../core/memory-service.js'
 import type { Memory, MemoryType, KnowledgeDepth } from '../core/types.js'
@@ -37,7 +37,7 @@ function textError(prefix: string, err: unknown): McpTextResult {
 }
 
 const recallQueryInput = {
-  query: z.string().min(1).describe('FTS5 search query (keywords or phrase), or one exact memory key to read that memory in full'),
+  query: z.string().min(1).describe('FTS5 search query (keywords or phrase), or one exact memory key to read all that is stored of it'),
   projectId: z.string().min(1).describe(
     'Project ID: the cwd with EVERY character outside [A-Za-z0-9] replaced by "-", ' +
     'one dash per character. Spaces, dots, underscores and CJK all become dashes, ' +
@@ -103,20 +103,25 @@ function parseKeyQuery(query: string): string | null {
   return /[-_]/.test(key) && !/\s/.test(key) ? key : null
 }
 
-const KEY_CUT_NOTE = '(cut to fit maxTokens — repeat without maxTokens for the full text)'
+const KEY_CUT_NOTE = '(cut to fit maxTokens — repeat without maxTokens for the rest)'
+const COMPRESSED_NOTE = '(compressed: original text no longer stored)'
 
-/** Key lookups return whole memories. The caller has already seen the excerpt
- *  and is asking for the rest, so the per-row cap and default budget that keep
- *  search results short would hand back the same excerpt again. */
+/** Key lookups return everything stored. The caller has already seen the
+ *  excerpt and is asking for the rest, so the per-row cap and default budget
+ *  that keep search results short would hand back the same excerpt again.
+ *
+ *  Stored is not always whole: compression replaces old content with a short
+ *  summary, and that has to be said or the remnant reads as the full memory. */
 function formatKeyedMemories(
-  memories: Array<Memory & { projectId: string | null }>,
+  memories: KeyedMemory[],
   currentProjectId: string,
   maxTokens?: number,
 ): FormattedResult {
-  const render = (content: string, m: typeof memories[number]): string => {
+  const render = (content: string, m: KeyedMemory): string => {
     const conf = m.confidence !== 1 ? ` (conf ${m.confidence.toFixed(2)})` : ''
     const from = m.projectId === currentProjectId ? '' : ` (${m.projectId ? `project: ${m.projectId}` : 'global'})`
-    return `- [${m.type}]${conf}${from} ${content}`
+    const compressed = m.compressed ? ` ${COMPRESSED_NOTE}` : ''
+    return `- [${m.type}]${conf}${from}${compressed} ${content}`
   }
   const { emitted, droppedCount, truncated } = applyRowBudget(memories, maxTokens ?? Infinity, Infinity, {
     costOf: (content, m) => approximateTokens(render(content, m)) + 1,
@@ -449,8 +454,10 @@ export function registerTools(server: McpServer, db: Database): void {
         'in another project will never appear here, however relevant it is.',
         '',
         'EXCEPTION — reading one memory in full: when injected context shows',
-        '`[key: some-slug]`, pass that key alone as the query. It returns the',
-        'whole memory instead of an excerpt, from whichever project holds it.',
+        '`[key: some-slug]`, pass that key alone as the query. It returns all',
+        'that is stored instead of an excerpt, from whichever project holds it.',
+        'Old memories may be marked "compressed": only a short summary is left,',
+        'so do not treat it as the complete reasoning.',
         '',
         'USE THIS WHEN:',
         '- The user references past work ("what did we decide", "last time",',

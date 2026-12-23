@@ -202,6 +202,9 @@ export interface CompressionCandidate {
   hasSiblingMemories: boolean
 }
 
+/** A memory found by key, with what the reader needs to judge it. */
+export type KeyedMemory = Memory & { projectId: string | null; compressed: boolean }
+
 function mapMemoryRow(r: MemoryRow): Memory {
   return {
     id: r.id,
@@ -2102,17 +2105,20 @@ export class Database {
    *  Deliberately not project-scoped, unlike queryMemories. SessionStart
    *  surfaces other projects' memories together with their keys, so a scoped
    *  lookup would refuse handles this service handed out itself. A key is only
-   *  unique per project, hence a list. */
-  getMemoriesByKey(key: string, projectId: string, limit: number): Array<Memory & { projectId: string | null }> {
+   *  unique per project, hence a list.
+   *
+   *  `compressed` means the content is what the compression pipeline left: it
+   *  overwrites in place, so the original text is not recoverable from here. */
+  getMemoriesByKey(key: string, projectId: string, limit: number): KeyedMemory[] {
     const rows = this.db.prepare(`
-      SELECT id, session_id, message_id, content, type, confidence, key, created_at, project_id
+      SELECT id, session_id, message_id, content, type, confidence, key, created_at, project_id, compression_level
       FROM memories
       WHERE key = ?
       ORDER BY CASE WHEN project_id = ? THEN 0 WHEN project_id IS NULL THEN 1 ELSE 2 END,
                created_at DESC, id DESC
       LIMIT ?
-    `).all(key, projectId, limit) as Array<MemoryRow & { project_id: string | null }>
-    return rows.map(r => ({ ...mapMemoryRow(r), projectId: r.project_id }))
+    `).all(key, projectId, limit) as Array<MemoryRow & { project_id: string | null; compression_level: number }>
+    return rows.map(r => ({ ...mapMemoryRow(r), projectId: r.project_id, compressed: r.compression_level > 0 }))
   }
 
   queryMemories(query: string, limit: number, projectId?: string | null): Memory[] {
