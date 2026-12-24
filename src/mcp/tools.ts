@@ -409,7 +409,14 @@ export function recallSaveHandler(
     // Resolve projectId the same way saveMemory does (session-backed →
     // sessions.project_id; manual → caller-supplied) to stay in sync.
     const topicKeys = extractTopicsFromContent(args.content)
-    if (topicKeys.length > 0) {
+    // No topics still has to be written when this save replaced a keyed memory:
+    // the row keeps its id, so the old text's topics would stay attached to it.
+    // Read the row back first, because saveMemory returns the same id when it
+    // refuses to let an extraction replace what the user wrote.
+    const replacedText = () => !!args.key && db
+      .getMemoriesByKey(args.key, args.projectId ?? '', Number.MAX_SAFE_INTEGER)
+      .some(m => m.id === id && m.content === args.content)
+    if (topicKeys.length > 0 || replacedText()) {
       let resolvedProjectId: string | null = args.projectId ?? null
       if (args.sessionId) {
         const sess = db.getSessionById(args.sessionId)

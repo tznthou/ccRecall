@@ -65,7 +65,7 @@ n = 1。這些數字說明系統有在跑、有在累積資料——不代表每
 | **CJK / 中英混合搜尋** | Trigram tokenizer 索引中日韓文字；短 token 查詢（如 `UI 記憶`）以 per-token AND LIKE fallback 補齊，避開 trigram 對 <3 字 token 的盲區 |
 | **增量索引** | 只重新索引有變動的 session（mtime 比對），透過 UUID 去重處理接續 session |
 | **元認知** | `knowledge_map` 聚合 session + memory 的主題提及。由 mention count 衍生深度（shallow / medium / deep）。透過 MCP `recall_context` 暴露 |
-| **遺忘曲線** | 記憶隨時間壓縮：原始→摘要→一行結論→刪除。未使用的記憶信心衰減。背景維護 tick 每 5 分鐘跑一次 |
+| **遺忘曲線** | 記憶隨時間壓縮：原文→只留前 150 字→只留前 80 字→刪除。未使用的記憶信心衰減。背景維護 tick 每 5 分鐘跑一次 |
 | **跨專案記憶**（v0.4.1） | 記憶透過 topic intersection 跨專案浮出——若兩個專案的 `knowledge_map` 有共同 topic，高信心記憶會出現在另一個專案的 startup injection（最多 3 條，confidence ≥ 0.8 gate） |
 | **對話中檢索** | SessionStart 只在開場觸發一次；`UserPromptSubmit` hook 是第二個觸發點。用 prompt 抽出的 topic 做 inverse-document-frequency 排序查詢，per-session 去重、單場上限 8 條。300ms timeout，失敗就安靜跳過 |
 | **Watch mode** | 基於 chokidar 的 JSONL watcher 在 2 秒內偵測新 session；每 10 分鐘 full-resync 補救 FS 事件漏接 |

@@ -85,7 +85,7 @@ If a scan is running and another event fires, we don't queue it — we set a `di
 
 Independent 5-minute timer, independent single-flight. One job per tick:
 `CompressionPipeline.runOnce({ batchSize: 50 })` — age memories, compress them
-in stages (raw → summary → one-liner), and delete those that haven't been
+in stages (full text → first 150 characters → first 80), and delete those that haven't been
 accessed in 60 days. (Until v0.5.0 the tick also swept the journal table;
 that pipeline is gone.)
 

@@ -308,6 +308,43 @@ describe('MCP recall_save handler', () => {
     expect(result.isError).toBeUndefined()
     expect(result.content[0].text).toMatch(/Saved memory #\d+/)
   })
+
+  describe('overwriting a key with text that yields no topics', () => {
+    const topics = () => db.rawAll<{ topic_key: string }>(
+      'SELECT topic_key FROM memory_topics ORDER BY topic_key',
+    ).map(r => r.topic_key)
+    const mapped = () => db.rawAll<{ topic_key: string; mention_count: number }>(
+      "SELECT topic_key, mention_count FROM knowledge_map WHERE project_id = 'proj-t' ORDER BY topic_key",
+    ).map(r => [r.topic_key, r.mention_count])
+    const save = (content: string, key: string, origin: 'explicit' | 'agent-inferred' = 'explicit') => {
+      const result = recallSaveHandler(db, { content, type: 'decision', key, projectId: 'proj-t', origin })
+      expect(result.isError).toBeUndefined()
+    }
+
+    beforeEach(() => db.upsertProject('proj-t', 'Topic Test'))
+
+    it('drops the old topics and stops counting them in knowledge_map', () => {
+      save('sqlite checkpoint', 'k')
+      save('sqlite', 'other')
+      expect(mapped()).toEqual([['checkpoint', 1], ['sqlite', 2]])
+
+      save('a b c', 'k')
+
+      // What is left belongs to the other memory.
+      expect(topics()).toEqual(['sqlite'])
+      expect(mapped()).toEqual([['sqlite', 1]])
+    })
+
+    it('keeps the topics when the overwrite was refused', () => {
+      // An extraction never replaces a memory the user wrote by hand, so the
+      // text the topics describe is still there.
+      save('sqlite checkpoint', 'k')
+      save('a b c', 'k', 'agent-inferred')
+
+      expect(topics()).toEqual(['checkpoint', 'sqlite'])
+      expect(mapped()).toEqual([['checkpoint', 1], ['sqlite', 1]])
+    })
+  })
 })
 
 describe('MCP recall_context handler', () => {

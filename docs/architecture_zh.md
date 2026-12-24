@@ -85,7 +85,7 @@ Scan 跑到一半又來 event，我們不 queue——設一個 `dirty` flag 等�
 
 獨立的 5 分鐘 timer、獨立的 single-flight。每 tick 一件事：
 `CompressionPipeline.runOnce({ batchSize: 50 })`——讓記憶老化、分階段壓縮
-（raw → summary → 一行）、60 天沒被 access 就砍。（v0.5.0 前這個 tick 還會
+（原文 → 前 150 字 → 前 80 字）、60 天沒被 access 就砍。（v0.5.0 前這個 tick 還會
 sweep journal 表；那條管線已移除。）
 
 它**不**共用 watcher 的 single-flight。為什麼：watcher 寫 `sessions/messages/topics`，coordinator 寫 `memories`。兩邊表 disjoint，不會污染彼此 state。唯一可能衝突的是 SQLite writer（WAL 一次一個 writer），但那是吞吐量問題不是正確性問題。每引擎各自 single-flight 就是讓各自最壞 case 只綁自己，不拖累別的引擎。

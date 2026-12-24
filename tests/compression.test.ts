@@ -452,6 +452,25 @@ describe('CompressionPipeline.runOnce() — end-to-end', () => {
     expect(l2.original_content).toBe(original)
   })
 
+  it('a text between the two budgets is unchanged at L1, shortened at L2, and recoverable at both', () => {
+    const original = 'fits the first budget but not the second ' + 'm'.repeat(79)
+    expect(original).toHaveLength(120)
+    const id = db.saveMemory({
+      sessionId: null, messageId: null, type: 'decision', content: original, confidence: 0.2, key: 'mid',
+    })
+    const byKey = () => db.getMemoriesByKey('mid', '', 1)[0]
+
+    const l1 = compressTo(1, id)
+    expect(l1.content).toBe(original)
+    expect(l1.original_content).toBe(original)
+    expect(byKey()).toMatchObject({ content: original, compressed: false })
+
+    const l2 = compressTo(2, id)
+    expect(l2.content).toBe(original.slice(0, 80) + '...')
+    expect(l2.original_content).toBe(original)
+    expect(byKey()).toMatchObject({ content: original, compressed: false })
+  })
+
   it('two memories sharing a session compress to DISTINCT content, not collapsed duplicates', () => {
     db.upsertProject('p4', 'P')
     db.rawExec(`
