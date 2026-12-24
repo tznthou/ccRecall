@@ -111,6 +111,21 @@ more like an iteration counter than a strict SemVer major).
   kept. A `matcher` that is already gone does not come back by itself: each run
   that changed the file saved the previous version next to it as
   `settings.json.bak-<time>`, so you can copy it from there.
+- **`install-hooks` no longer replaces your own scripts or what you add to a
+  ccRecall hook.** Any command that ran a file named `session-start.mjs`,
+  `session-end.mjs` or `user-prompt-submit.mjs` was taken for an old ccRecall
+  hook and overwritten. Now the script also has to belong to ccRecall. When an
+  old ccRecall hook is updated, a plain environment variable before it or a
+  command chained after it stays. If a command is too complex to update safely,
+  for example because it uses quotes, it is left alone, no second hook is added,
+  and a notice tells you which entry to check.
+- **`uninstall-hooks` now also removes ccRecall hooks left by an older install**,
+  such as one under a previous Node version. A ccRecall hook you added something
+  to is left in place, with a notice.
+- **`install-hooks` keeps a `settings.json` symlink whose target does not exist
+  yet.** The link was replaced by a regular file. The settings are now written
+  to the file it points to. If that file can't be created, for example because
+  its folder is missing, you get an error and nothing is changed.
 
 ## [0.12.0] — 2026-12-13
 

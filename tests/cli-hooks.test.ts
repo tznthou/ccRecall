@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, symlink } from 'node:fs/promises'
+import { chmod, mkdtemp, rm, mkdir, writeFile, readFile, readdir, readlink, symlink } from 'node:fs/promises'
 import { utimesSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -94,11 +94,11 @@ describe('mergeHooks', () => {
     expect(actions.every(a => a.action === 'unchanged')).toBe(true)
   })
 
-  it('rewrites stale entries in place when basename matches but path changed', () => {
+  it('rewrites a stale ccRecall entry in place when its path changed', () => {
     const pre: ClaudeSettings = {
       hooks: {
         SessionStart: [{
-          hooks: [{ type: 'command', command: '/old/path/to/session-start.mjs' }],
+          hooks: [{ type: 'command', command: 'node /old/path/to/ccRecall/hooks/session-start.mjs' }],
         }],
       },
     }
@@ -428,5 +428,186 @@ describe('user hook blocks survive install and uninstall', () => {
     expect(await readFile(p, 'utf8')).toContain(ours('SessionStart').command)
     await uninstallHooks(opts)
     expect(await readFile(p, 'utf8')).toBe(original)
+  })
+})
+
+describe('telling ccRecall commands from the user\'s own', () => {
+  const NODE = FAKE_NODE
+  const start = (cmd: string, extra: object = {}): ClaudeSettings =>
+    ({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: cmd, ...extra }] }] } })
+  const commands = (s: ClaudeSettings) => (s.hooks?.SessionStart ?? []).flatMap(b => b.hooks.map(h => h.command))
+  const action = (s: ClaudeSettings) =>
+    mergeHooks(s, fakePaths, NODE).actions.find(a => a.event === 'SessionStart')!.action
+  const current = () => buildHookCommand(fakePaths.sessionStart, NODE)
+
+  /** A package directory on disk, so identity comes from package.json. */
+  async function packageDir(dirName: string, packageName: string): Promise<string> {
+    const root = path.join(tmpHome, dirName)
+    await mkdir(path.join(root, 'hooks'), { recursive: true })
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: packageName }))
+    await writeFile(path.join(root, 'hooks', 'session-start.mjs'), '')
+    return path.join(root, 'hooks', 'session-start.mjs')
+  }
+
+  // Every shape the docs or the installer ever produced.
+  const oldFormats = [
+    'node /src/ccRecall/hooks/session-start.mjs',
+    'node /usr/local/lib/node_modules/@tznthou/ccrecall/hooks/session-start.mjs',
+    '/home/u/.nvm/versions/node/v22.1.0/bin/node /home/u/.nvm/versions/node/v22.1.0/lib/node_modules/@tznthou/ccrecall/hooks/session-start.mjs',
+    '/usr/bin/node /home/u/pnpm/global/5/.pnpm/@tznthou+ccrecall@0.5.0/node_modules/@tznthou/ccrecall/hooks/session-start.mjs',
+    // The installer never quoted paths, so these are what it really wrote.
+    '/usr/bin/node /Users/u/My Code/ccRecall/hooks/session-start.mjs',
+    'C:\\Program Files\\nodejs\\node.exe C:\\Users\\u\\npm\\node_modules\\@tznthou\\ccrecall\\hooks\\session-start.mjs',
+  ]
+  it.each(oldFormats)('upgrades and uninstalls an old ccRecall command: %s', (cmd) => {
+    const { settings } = mergeHooks(start(cmd), fakePaths, NODE)
+    expect(commands(settings)).toEqual([current()])
+    expect(commands(removeHooks(start(cmd), fakePaths, NODE).settings)).toEqual([])
+  })
+
+  it.each(['@tznthou/ccrecall', 'ccrecall'])('recognises a clone in any directory by its package name %s', async (name) => {
+    const cmd = `node ${await packageDir('some-worktree', name)}`
+    expect(commands(mergeHooks(start(cmd), fakePaths, NODE).settings)).toEqual([current()])
+    expect(commands(removeHooks(start(cmd), fakePaths, NODE).settings)).toEqual([])
+  })
+
+  it.each([
+    '/home/u/.claude/hooks/session-start.mjs',
+    'node /home/u/.claude/hooks/session-start.mjs',
+    'node ~/.claude/hooks/session-start.mjs --verbose',
+    'node "$CLAUDE_PROJECT_DIR"/.claude/hooks/session-start.mjs',
+    'TOKEN=x node /home/u/hooks/session-start.mjs && other.sh',
+    'node /home/u/not-ccrecall/hooks/session-start.mjs',
+  ])('keeps a user script with the same file name: %s', (cmd) => {
+    expect(commands(mergeHooks(start(cmd), fakePaths, NODE).settings)).toEqual([cmd, current()])
+    const removal = removeHooks(start(cmd), fakePaths, NODE)
+    expect(removal.changed).toBe(false)
+    expect(removal.settings).toEqual(start(cmd))
+  })
+
+  it('believes package.json over a directory named ccrecall', async () => {
+    const cmd = `node ${await packageDir('ccrecall', 'my-own-tools')}`
+    expect(commands(mergeHooks(start(cmd), fakePaths, NODE).settings)).toEqual([cmd, current()])
+    expect(removeHooks(start(cmd), fakePaths, NODE).changed).toBe(false)
+  })
+
+  it.each([
+    ['CCRECALL_PORT=8888 ', ''],
+    ['', ' && /usr/local/bin/other.sh'],
+    ['/usr/local/bin/first.sh; A=1 B=2 ', ' 2>/dev/null || true'],
+  ])('upgrade keeps what the user put around the command: %s…%s', (before, after) => {
+    const wrap = (core: string) => `${before}${core}${after}`
+    const old = start(wrap('node /src/ccRecall/hooks/session-start.mjs'), { timeout: 9 })
+    const merged = mergeHooks(old, fakePaths, NODE).settings
+    expect(merged.hooks!.SessionStart).toEqual(start(wrap(current()), { timeout: 9 }).hooks!.SessionStart)
+    expect(action(merged)).toBe('unchanged')
+    // Taking our half out could change what the rest does, so uninstall leaves it.
+    expect(removeHooks(merged, fakePaths, NODE).settings.hooks!.SessionStart).toEqual(merged.hooks!.SessionStart)
+  })
+
+  it.each([
+    'node "/src/ccRecall/hooks/session-start.mjs"',
+    'node $HOOKS_DIR/@tznthou/ccrecall/hooks/session-start.mjs',
+    'node --no-warnings /src/ccRecall/hooks/session-start.mjs',
+    '/usr/bin/time /usr/bin/node /src/ccRecall/hooks/session-start.mjs',
+    'bash -c "node /src/ccRecall/hooks/session-start.mjs && other.sh"',
+    'node /home/u/wrap.mjs /src/ccRecall/hooks/session-start.mjs',
+  ])('leaves a ccRecall command it cannot take apart, without adding a second: %s', (cmd) => {
+    const merged = mergeHooks(start(cmd), fakePaths, NODE).settings
+    expect(commands(merged)).toEqual([cmd])
+    expect(action(start(cmd))).toBe('skipped')
+    expect(removeHooks(start(cmd), fakePaths, NODE).changed).toBe(false)
+  })
+
+  it('does not turn a leftover old entry into a second copy of the current one', () => {
+    const old = 'node /src/ccRecall/hooks/session-start.mjs'
+    const pre: ClaudeSettings = { hooks: { SessionStart: [...start(old).hooks!.SessionStart!, ...start(current()).hooks!.SessionStart!] } }
+    expect(commands(mergeHooks(pre, fakePaths, NODE).settings)).toEqual([old, current()])
+    expect(commands(removeHooks(pre, fakePaths, NODE).settings)).toEqual([])
+  })
+
+  describe('notices', () => {
+    let warns: string[]
+    let warn: typeof console.warn
+    beforeEach(() => {
+      warns = []
+      warn = console.warn
+      console.warn = (...args: unknown[]) => { warns.push(args.join(' ')) }
+    })
+    afterEach(() => { console.warn = warn })
+    const opts = () => ({ home: tmpHome, overrides: { hooksDir: FAKE_HOOKS_DIR }, nodeBin: NODE })
+    const save = (s: ClaudeSettings) => writeFile(path.join(tmpHome, '.claude', 'settings.json'), JSON.stringify(s))
+
+    it('install and uninstall say which ccRecall entry they left, without printing its content', async () => {
+      await save(start('SECRET="hunter2" node /src/ccRecall/hooks/session-start.mjs'))
+      await installHooks(opts())
+      expect(warns.join('\n')).toMatch(/hooks\.SessionStart\[0\]\.hooks\[0\]/)
+      expect(warns.join('\n')).toContain(current())
+      await uninstallHooks(opts())
+      expect(warns.filter(w => w.startsWith('[uninstall-hooks]'))).toHaveLength(1)
+      expect(warns.join('\n')).not.toContain('hunter2')
+    })
+
+    it('mentions a same-named script it cannot find, and stays quiet about one that exists', async () => {
+      await save(start('node /gone/hooks/session-start.mjs'))
+      await installHooks(opts())
+      expect(warns).toHaveLength(1)
+      warns.length = 0
+      await save(start(`node ${await packageDir('mine', 'my-own-tools')}`))
+      await installHooks(opts())
+      expect(warns).toEqual([])
+    })
+  })
+})
+
+describe('settings.json is a link to a missing file', () => {
+  const opts = () => ({ home: tmpHome, overrides: { hooksDir: FAKE_HOOKS_DIR }, nodeBin: FAKE_NODE })
+  const link = () => path.join(tmpHome, '.claude', 'settings.json')
+  let warn: typeof console.warn
+  beforeEach(() => { warn = console.warn; console.warn = () => {} })
+  afterEach(() => { console.warn = warn })
+
+  it('writes where the link points and keeps the link', async () => {
+    await mkdir(path.join(tmpHome, 'dotfiles'))
+    await symlink('../dotfiles/claude.json', link())
+    await installHooks(opts())
+    expect(await readlink(link())).toBe('../dotfiles/claude.json')
+    const target = path.join(tmpHome, 'dotfiles', 'claude.json')
+    expect(await readFile(target, 'utf8')).toContain('session-start.mjs')
+    expect(await readdir(path.join(tmpHome, 'dotfiles'))).toEqual(['claude.json'])
+    await uninstallHooks(opts())
+    expect(JSON.parse(await readFile(target, 'utf8'))).toEqual({})
+    expect(await readlink(link())).toBe('../dotfiles/claude.json')
+  })
+
+  it('follows a chain of links and keeps each one', async () => {
+    const middle = path.join(tmpHome, 'middle.json')
+    await symlink(path.join(tmpHome, 'end.json'), middle)
+    await symlink(middle, link())
+    await installHooks(opts())
+    expect(await readlink(link())).toBe(middle)
+    expect(await readlink(middle)).toBe(path.join(tmpHome, 'end.json'))
+    expect(await readFile(path.join(tmpHome, 'end.json'), 'utf8')).toContain('session-start.mjs')
+  })
+
+  it.each([
+    ['the target folder is missing', '../nowhere/claude.json'],
+    ['the link points at itself', 'settings.json'],
+  ])('fails with a clear error and changes nothing when %s', async (_why, target) => {
+    await symlink(target, link())
+    await expect(installHooks(opts())).rejects.toThrow(/settings\.json is a symlink.*nothing was changed/i)
+    expect(await readlink(link())).toBe(target)
+    expect(await readdir(path.join(tmpHome, '.claude'))).toEqual(['settings.json'])
+    expect((await readdir(tmpHome)).sort()).toEqual(['.claude'])
+  })
+
+  it.skipIf(process.getuid?.() === 0)('fails with a clear error when the target folder is read-only', async () => {
+    const dir = path.join(tmpHome, 'locked')
+    await mkdir(dir)
+    await symlink('../locked/claude.json', link())
+    await chmod(dir, 0o500)
+    await expect(installHooks(opts())).rejects.toThrow(/settings\.json is a symlink.*nothing was changed/i)
+    expect(await readlink(link())).toBe('../locked/claude.json')
+    expect(await readdir(dir)).toEqual([])
   })
 })
