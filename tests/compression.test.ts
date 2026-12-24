@@ -34,10 +34,7 @@ function candidate(overrides: Partial<CompressionCandidate> = {}): CompressionCa
     accessCount: 0,
     ageDays: 0,
     effectiveConfidence: 1,
-    summaryText: null,
-    intentText: null,
     sessionExists: false,
-    hasSiblingMemories: false,
     ...overrides,
   }
 }
@@ -149,17 +146,15 @@ describe('planTransition() — L2 → delete gates', () => {
 })
 
 describe('planTransition() — L1 content source', () => {
-  it('uses sessions.summary_text for session-backed L1', () => {
+  it('truncates its own content to 150 chars for session-backed L1', () => {
+    const content = 'original knowledge ' + 'k'.repeat(300)
     const a = planTransition(candidate({
-      ageDays: 10, effectiveConfidence: 0.3, sessionId: 'sess-1',
-      summaryText: '  intent: fixed bug A  ',
-      content: 'original long raw conversation log that is definitely not the summary text',
+      ageDays: 10, effectiveConfidence: 0.3, sessionId: 'sess-1', sessionExists: true, content,
     }))
-    expect(a.kind).toBe('compress')
-    if (a.kind === 'compress') expect(a.newContent).toBe('intent: fixed bug A')
+    expect(a).toEqual({ kind: 'compress', toLevel: 1, newContent: content.slice(0, 150) + '...' })
   })
 
-  it('falls back to truncate(content, 150) for manual memory L1', () => {
+  it('truncates its own content to 150 chars for manual memory L1', () => {
     const longContent = 'a'.repeat(400)
     const a = planTransition(candidate({
       ageDays: 10, effectiveConfidence: 0.3, sessionId: null,
@@ -172,55 +167,24 @@ describe('planTransition() — L1 content source', () => {
     }
   })
 
-  it('falls back to syntactic truncation when session exists but summary_text is NULL', () => {
+  it('keeps content that already fits the L1 budget', () => {
     const a = planTransition(candidate({
-      ageDays: 10, effectiveConfidence: 0.3,
-      sessionId: 'sess-1', summaryText: null,
-      content: 'x'.repeat(300),
+      ageDays: 10, effectiveConfidence: 0.3, sessionId: 'sess-1', sessionExists: true, content: 'short fact',
     }))
-    expect(a.kind).toBe('compress')
-    if (a.kind === 'compress') expect(a.newContent.endsWith('...')).toBe(true)
-  })
-
-  it('falls back to truncation when the session has sibling memories (prevents duplicate collapse) — L1', () => {
-    const a = planTransition(candidate({
-      ageDays: 10, effectiveConfidence: 0.3, sessionId: 'sess-1', hasSiblingMemories: true,
-      summaryText: 'shared session summary',
-      content: "this memory's own distinct content " + 'x'.repeat(150),
-    }))
-    expect(a.kind).toBe('compress')
-    if (a.kind === 'compress') {
-      expect(a.newContent).not.toBe('shared session summary')
-      expect(a.newContent.startsWith("this memory's own distinct content")).toBe(true)
-    }
+    expect(a).toEqual({ kind: 'compress', toLevel: 1, newContent: 'short fact' })
   })
 })
 
 describe('planTransition() — L2 content source', () => {
-  it('uses sessions.intent_text for session-backed L2', () => {
+  it('truncates its own content to 80 chars for session-backed L2', () => {
+    const content = 'original knowledge ' + 'k'.repeat(131) + '...'
     const a = planTransition(candidate({
-      compressionLevel: 1, ageDays: 40, accessCount: 1, sessionId: 'sess-1',
-      intentText: '  intent only  ', summaryText: 'summary fallback',
-      content: 'original',
+      compressionLevel: 1, ageDays: 40, accessCount: 1, sessionId: 'sess-1', sessionExists: true, content,
     }))
-    expect(a.kind).toBe('compress')
-    if (a.kind === 'compress') expect(a.newContent).toBe('intent only')
+    expect(a).toEqual({ kind: 'compress', toLevel: 2, newContent: content.slice(0, 80) + '...' })
   })
 
-  it('falls back to truncated summary_text when intent is missing', () => {
-    const summary = 's'.repeat(300)
-    const a = planTransition(candidate({
-      compressionLevel: 1, ageDays: 40, sessionId: 'sess-1',
-      intentText: null, summaryText: summary,
-    }))
-    expect(a.kind).toBe('compress')
-    if (a.kind === 'compress') {
-      expect(a.newContent.endsWith('...')).toBe(true)
-      expect(a.newContent.length).toBeLessThanOrEqual(103)
-    }
-  })
-
-  it('falls back to truncate(content, 80) for manual memory L2', () => {
+  it('truncates its own content to 80 chars for manual memory L2', () => {
     const long = 'm'.repeat(200)
     const a = planTransition(candidate({
       compressionLevel: 1, ageDays: 40, sessionId: null,
@@ -230,19 +194,6 @@ describe('planTransition() — L2 content source', () => {
     if (a.kind === 'compress') {
       expect(a.newContent.endsWith('...')).toBe(true)
       expect(a.newContent.length).toBeLessThanOrEqual(83)
-    }
-  })
-
-  it('falls back to truncation when the session has sibling memories (prevents duplicate collapse) — L2', () => {
-    const a = planTransition(candidate({
-      compressionLevel: 1, ageDays: 40, sessionId: 'sess-1', hasSiblingMemories: true,
-      intentText: 'shared intent', summaryText: 'shared summary',
-      content: "this memory's own distinct content " + 'y'.repeat(100),
-    }))
-    expect(a.kind).toBe('compress')
-    if (a.kind === 'compress') {
-      expect(a.newContent).not.toBe('shared intent')
-      expect(a.newContent.startsWith("this memory's own distinct content")).toBe(true)
     }
   })
 })
@@ -298,7 +249,7 @@ describe('CompressionPipeline.runOnce() — a save lands after the candidates ar
     return id
   }
 
-  it('does not write one session\'s summary into a memory re-saved under another', () => {
+  it('does not compress a memory that was re-saved under another session', () => {
     addSessions('s1', 's2')
     const id = save('same text', 's1')
     db.rawExec(`UPDATE memories SET created_at = datetime('now', '-10 days') WHERE id = ${id}`)
@@ -462,23 +413,62 @@ describe('CompressionPipeline.runOnce() — end-to-end', () => {
     expect(row.compression_level).toBe(1)
   })
 
-  it('session-backed L1 uses sessions.summary_text verbatim', () => {
+  /** Runs one pass that takes the row to `level`, and returns what it stored. */
+  function compressTo(level: 1 | 2, id: number) {
+    const days = level === 1 ? 10 : 40
+    db.rawExec(`UPDATE memories SET created_at = datetime('now', '-${days} days') WHERE id = ${id}`)
+    expect(pipe.runOnce()).toMatchObject({ compressed: 1, errors: 0 })
+    const row = db.rawAll<{ content: string; compression_level: number; original_content: string | null }>(
+      `SELECT content, compression_level, original_content FROM memories WHERE id = ${id}`,
+    )[0]
+    expect(row.compression_level).toBe(level)
+    return row
+  }
+
+  it.each([
+    ['summary and intent', "'canonical summary'", "'canonical intent'"],
+    ['summary but no intent', "'canonical summary'", 'NULL'],
+    ['neither summary nor intent', 'NULL', 'NULL'],
+  ])('a lone session-backed memory keeps its own text through L1 and L2 — session has %s', (_, summary, intent) => {
     db.upsertProject('p1', 'P')
     db.rawExec(`
       INSERT INTO sessions (id, project_id, file_path, summary_text, intent_text)
-      VALUES ('s1', 'p1', '/tmp/s.jsonl', 'canonical summary', 'canonical intent')
+      VALUES ('s1', 'p1', '/tmp/s.jsonl', ${summary}, ${intent})
     `)
+    const original = 'verbose original content ' + 'z'.repeat(200)
     const id = db.saveMemory({
-      sessionId: 's1', messageId: null, type: 'decision',
-      content: 'verbose original content ' + 'z'.repeat(200), confidence: 0.2,
+      sessionId: 's1', messageId: null, type: 'decision', content: original, confidence: 0.2,
     })
-    db.rawExec(`UPDATE memories SET created_at = datetime('now', '-10 days') WHERE id = ${id}`)
 
-    pipe.runOnce()
-    const row = db.rawAll<{ content: string }>(
-      `SELECT content FROM memories WHERE id = ${id}`,
-    )[0]
-    expect(row.content).toBe('canonical summary')
+    const l1 = compressTo(1, id)
+    expect(l1.content).not.toBe('canonical summary')
+    expect(l1.content).toBe(original.slice(0, 150) + '...')
+    expect(l1.original_content).toBe(original)
+
+    const l2 = compressTo(2, id)
+    expect(l2.content).not.toBe('canonical intent')
+    expect(l2.content).not.toBe('canonical summary')
+    expect(l2.content).toBe(original.slice(0, 80) + '...')
+    expect(l2.original_content).toBe(original)
+  })
+
+  it('a text between the two budgets is unchanged at L1, shortened at L2, and recoverable at both', () => {
+    const original = 'fits the first budget but not the second ' + 'm'.repeat(79)
+    expect(original).toHaveLength(120)
+    const id = db.saveMemory({
+      sessionId: null, messageId: null, type: 'decision', content: original, confidence: 0.2, key: 'mid',
+    })
+    const byKey = () => db.getMemoriesByKey('mid', '', 1)[0]
+
+    const l1 = compressTo(1, id)
+    expect(l1.content).toBe(original)
+    expect(l1.original_content).toBe(original)
+    expect(byKey()).toMatchObject({ content: original, compressed: false })
+
+    const l2 = compressTo(2, id)
+    expect(l2.content).toBe(original.slice(0, 80) + '...')
+    expect(l2.original_content).toBe(original)
+    expect(byKey()).toMatchObject({ content: original, compressed: false })
   })
 
   it('two memories sharing a session compress to DISTINCT content, not collapsed duplicates', () => {
@@ -508,9 +498,19 @@ describe('CompressionPipeline.runOnce() — end-to-end', () => {
     expect(rows[1].content).not.toBe('shared session summary')
     expect(rows[0].content.startsWith('first distinct discovery')).toBe(true)
     expect(rows[1].content.startsWith('second distinct pattern')).toBe(true)
+
+    db.rawExec(`UPDATE memories SET created_at = datetime('now', '-40 days') WHERE session_id = 's4'`)
+    expect(pipe.runOnce().compressed).toBe(2)
+    const l2 = db.rawAll<{ content: string }>(
+      `SELECT content FROM memories WHERE session_id = 's4' ORDER BY id`,
+    )
+    expect(l2.map(r => r.content)).toEqual([
+      ('first distinct discovery ' + 'a'.repeat(200)).slice(0, 80) + '...',
+      ('second distinct pattern ' + 'b'.repeat(200)).slice(0, 80) + '...',
+    ])
   })
 
-  it('session-backed memory with deleted session row falls back to truncation', () => {
+  it('session-backed memory with deleted session row is truncated like any other', () => {
     db.upsertProject('p2', 'P')
     db.rawExec(`
       INSERT INTO sessions (id, project_id, file_path) VALUES ('s2', 'p2', '/tmp/s.jsonl')
@@ -537,12 +537,13 @@ describe('CompressionPipeline.runOnce() — end-to-end', () => {
     `)
     const id = db.saveMemory({
       sessionId: 's3', messageId: null, type: 'decision',
-      content: 'original detail ' + 'y'.repeat(200), confidence: 0.2,
+      content: 'original detail ' + 'y'.repeat(200) + ' tailword', confidence: 0.2,
     })
     db.rawExec(`UPDATE memories SET created_at = datetime('now', '-10 days') WHERE id = ${id}`)
 
     pipe.runOnce()
-    expect(db.queryMemories('beacon', 10).length).toBe(1)
-    expect(db.queryMemories('original', 10).length).toBe(0)
+    expect(db.queryMemories('original', 10).length).toBe(1)
+    expect(db.queryMemories('tailword', 10).length).toBe(0)
+    expect(db.queryMemories('beacon', 10).length).toBe(0)
   })
 })

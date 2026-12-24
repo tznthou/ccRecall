@@ -217,6 +217,27 @@ describe('extractTopicsFromContent — CJK', () => {
   })
 })
 
+describe('extractTopicsFromContent — image placeholders', () => {
+  it('yields nothing for a bare [Image #N]', () => {
+    expect(extractTopicsFromContent('[Image #1]')).toEqual([])
+    expect(extractTopicsFromContent('[Image #1][Image #23]')).toEqual([])
+  })
+
+  it('ignores the placeholder and keeps the rest', () => {
+    const topics = extractTopicsFromContent('[Image #12] sqlite 壞了')
+    expect(topics).toEqual(extractTopicsFromContent(' sqlite 壞了'))
+    expect(topics).toContain('sqlite')
+  })
+
+  it('does not glue the words on either side together', () => {
+    expect(extractTopicsFromContent('sqlite[Image #2]daemon')).toEqual(['daemon', 'sqlite'])
+  })
+
+  it('still extracts image from ordinary text', () => {
+    expect(extractTopicsFromContent('docker image 太大')).toContain('image')
+  })
+})
+
 describe('extractFromSession', () => {
   it('extracts tags', () => {
     const topics = extractFromSession(session({ tags: 'refactor,tested,committed' }))

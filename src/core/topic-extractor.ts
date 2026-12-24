@@ -69,6 +69,10 @@ const CJK_STOPWORDS = new Set([
   '因此', '於是', '目前', '剛才', '後來', '接著', '這樣', '那樣',
 ])
 
+/** Stands in for an attached image in a prompt. It names no topic, but would
+    otherwise index every such text under `image`. */
+const IMAGE_PLACEHOLDER_RE = /\[Image #\d+\]/g
+
 const HAN_RE = /\p{Script=Han}/u
 const HAN_ONLY_RE = /^\p{Script=Han}+$/u
 
@@ -159,6 +163,7 @@ export function extractTopicsFromContent(content: string): string[] {
   // here. It deleted characters mid-word (是 out of 是否 → the `否開始作用`
   // fragment in #79) and is now handled by segmentation + CJK_STOPWORDS.
   const processed = content
+    .replace(IMAGE_PLACEHOLDER_RE, ' ')
     .replace(/[，。、；：「」（）【】！？…·—]+/g, ' ')
     .replace(/([\p{Script=Han}])([^\p{Script=Han}\s])/gu, '$1 $2')
     .replace(/([^\p{Script=Han}\s])([\p{Script=Han}])/gu, '$1 $2')

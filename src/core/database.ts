@@ -174,10 +174,7 @@ interface CompressionCandidateRow {
   access_count: number
   age_days: number
   effective_confidence: number | null
-  summary_text: string | null
-  intent_text: string | null
   session_exists: number
-  has_sibling_memories: number
 }
 
 /** Phase 4d: normalised shape consumed by the compression pipeline. */
@@ -189,22 +186,15 @@ export interface CompressionCandidate {
   accessCount: number
   ageDays: number
   effectiveConfidence: number
-  summaryText: string | null
-  intentText: string | null
   /** True when the session row that `sessionId` points at still exists.
    *  False for manual memories (sessionId is null) or orphaned rows. Used by
    *  the compression pipeline to block irreversible auto-delete of orphans. */
   sessionExists: boolean
-  /** True when another memory shares this row's `sessionId`. `summary_text`/
-   *  `intent_text` describe the whole session, not one memory within it — reusing
-   *  them across siblings would collapse distinct memories into duplicates. The
-   *  pipeline falls back to per-memory truncation whenever this is true. */
-  hasSiblingMemories: boolean
 }
 
 /** What a caller read from a row, to make a later write conditional on it.
- *  The session counts too: a memory saved again with the same text under another
- *  session must not receive the first session's summary. */
+ *  The session counts too: whether a memory may be deleted depends on its
+ *  session, so a decision made under one session must not apply under another. */
 export type MemorySnapshot = Pick<CompressionCandidate, 'content' | 'compressionLevel' | 'sessionId'>
 
 /** `IS`, not `=`: a manual memory has no session, and NULL = NULL is not true. */
@@ -2633,15 +2623,10 @@ export class Database {
 
   /** Phase 4d: fetch a batch of memories with everything the compression pipeline
    *  needs to plan a transition — current level / access / age / effective confidence
-   *  plus the owning session's summary_text / intent_text for content rewrite.
+   *  plus whether the owning session row still exists.
    *
-   *  LEFT JOIN sessions so session-backed memories whose session row was deleted
-   *  (manual scrub of ~/.claude) still surface; the pipeline detects the NULL
-   *  summary and falls back to syntactic truncation, matching manual memories.
-   *
-   *  `session_memory_counts` counts memories per session so `has_sibling_memories`
-   *  can flag sessions with >1 memory (see hasSiblingMemories on
-   *  CompressionCandidate for why that matters). */
+   *  LEFT JOIN sessions so manual memories, and session-backed memories whose
+   *  session row was deleted (manual scrub of ~/.claude), still surface. */
   getCompressionCandidates(limit: number): CompressionCandidate[] {
     // Only return rows that match at least one level's transition gates — ORDER
     // BY id ASC + LIMIT would otherwise stall on the first `batchSize` of rows
@@ -2653,26 +2638,16 @@ export class Database {
     // deleting an orphan is irreversible data loss since the source JSONL is
     // already gone.
     const rows = this.db.prepare(`
-      WITH session_memory_counts AS (
-        SELECT session_id, COUNT(*) AS memory_count
-        FROM memories
-        WHERE session_id IS NOT NULL
-        GROUP BY session_id
-      )
       SELECT id, session_id, content, compression_level, access_count,
-             age_days, effective_confidence, summary_text, intent_text,
-             session_exists, has_sibling_memories
+             age_days, effective_confidence, session_exists
       FROM (
         SELECT
           m.id, m.session_id, m.content, m.compression_level, m.access_count,
           (julianday('now') - julianday(COALESCE(m.last_accessed, m.created_at))) AS age_days,
           ${Database.EFFECTIVE_CONFIDENCE} AS effective_confidence,
-          s.summary_text, s.intent_text,
-          CASE WHEN s.id IS NULL THEN 0 ELSE 1 END AS session_exists,
-          CASE WHEN COALESCE(smc.memory_count, 1) > 1 THEN 1 ELSE 0 END AS has_sibling_memories
+          CASE WHEN s.id IS NULL THEN 0 ELSE 1 END AS session_exists
         FROM memories m
         LEFT JOIN sessions s ON m.session_id = s.id
-        LEFT JOIN session_memory_counts smc ON smc.session_id = m.session_id
       )
       WHERE
         (compression_level = 0 AND age_days >= 7 AND access_count < 2 AND effective_confidence < 0.5)
@@ -2690,10 +2665,7 @@ export class Database {
       accessCount: r.access_count,
       ageDays: r.age_days,
       effectiveConfidence: r.effective_confidence ?? 0,
-      summaryText: r.summary_text,
-      intentText: r.intent_text,
       sessionExists: r.session_exists === 1,
-      hasSiblingMemories: r.has_sibling_memories === 1,
     }))
   }
 

@@ -63,6 +63,20 @@ more like an iteration counter than a strict SemVer major).
   them matched unrelated memories. A prompt that opens with one of these markers
   now gets no memory. Mentioning a marker later in a prompt of your own changes
   nothing. Restart the daemon after upgrading to pick this up.
+- **Compressing a memory no longer replaces it with a summary of its session.**
+  When a memory was the only one saved from its session, compression swapped its
+  text for the session's automatic summary, such as a list of tools used, or for
+  the prompt that opened the session. What the memory said was gone from search
+  and from injected context. Compression now keeps the start of the memory's own
+  text: the first 150 characters, then the first 80. Text that already fits is
+  left as it is. Memories that were already replaced are not repaired. Restart
+  the daemon after upgrading to pick this up.
+- **Pasted images no longer count as the topic "image".** The `[Image #1]`
+  placeholder that stands for an image in a prompt matched every memory filed
+  under `image`. It is now ignored, both when matching a prompt and when saving a
+  memory. The word "image" in ordinary text still counts. Memories already filed
+  under `image` stay there. Restart the daemon and your Claude Code sessions
+  after upgrading to pick this up.
 
 ## [0.12.0] — 2026-12-13
 
