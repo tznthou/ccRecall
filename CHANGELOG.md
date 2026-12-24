@@ -77,16 +77,16 @@ more like an iteration counter than a strict SemVer major).
   memory. The word "image" in ordinary text still counts. Memories already filed
   under `image` stay there. Restart the daemon and your Claude Code sessions
   after upgrading to pick this up.
-- **A memory's topics now always match its text.** Topics decide which memories
-  get injected, and `recall_save` stored them in a separate step. Replacing a
-  memory with text that has no topics left the old ones in place. Two saves to
-  the same key at the same moment could leave one's text with the other's topics.
-  When automatic extraction tried to replace a memory you wrote, the text was
-  kept but its topics were swapped. A memory saved for a session that is not
-  indexed yet had its topics filed under a project the memory itself was not in.
-  Text and topics are now saved together. If the topics can't be written, the
-  memory is still saved. Topics that are already wrong stay until that memory is
-  saved again. Restart your Claude Code sessions after upgrading to pick this up.
+- **`recall_save` now stores a memory's text and topics together.** Topics
+  decide which memories get injected, and they were stored in a separate step.
+  Replacing a memory with text that has no topics left the old ones in place.
+  Two saves to the same key at the same moment could leave one's text with the
+  other's topics. When automatic extraction tried to replace a memory you wrote,
+  the text was kept but its topics were swapped. If only the topics can't be
+  written, the new text is still saved and any old topics stay with it. If the
+  whole save fails, as it can on a full disk, you get an error and the existing
+  memory is left as it was. This update does not change topics that are already
+  wrong. Restart your Claude Code sessions after upgrading to pick this up.
 
 ## [0.12.0] — 2026-12-13
 
