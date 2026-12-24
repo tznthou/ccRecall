@@ -21,13 +21,8 @@ function latestSchemaVersion(): number {
   }
 }
 
-function mkMsg(uuid: string, sequence: number, role: 'user' | 'assistant' = 'user'): MessageInput {
-  return {
-    uuid, role, type: role, contentText: null, contentJson: null,
-    hasToolUse: false, hasToolResult: false, toolNames: [], timestamp: null,
-    sequence, rawJson: null, inputTokens: null, outputTokens: null,
-    cacheReadTokens: null, cacheCreationTokens: null, model: null,
-  }
+function mkMsg(uuid: string): MessageInput {
+  return { uuid, inputTokens: null, outputTokens: null }
 }
 
 beforeEach(async () => {
@@ -236,7 +231,7 @@ describe('v24 dual-hash — BigInt read-back regression (plan-critic catch)', ()
         sessionId: 'owner-sess', projectId: 'p1', projectDisplayName: '/p1',
         title: null, messageCount: 1, filePath: '/tmp/b.jsonl', fileSize: 0,
         fileMtime: '2024-01-01T00:00:00.000Z', startedAt: null, endedAt: null,
-        messages: [mkMsg(hugeUuid, 0)],
+        messages: [mkMsg(hugeUuid)],
       })
 
       const hits = db.getExistingUuids([hugeUuid], 'other-sess')
@@ -254,7 +249,7 @@ describe('v24 dual-hash — BigInt read-back regression (plan-critic catch)', ()
         sessionId: 'sess-mc', projectId: 'p1', projectDisplayName: '/p1',
         title: null, messageCount: 2, filePath: '/tmp/mc.jsonl', fileSize: 0,
         fileMtime: '2024-01-01T00:00:00.000Z', startedAt: null, endedAt: null,
-        messages: [mkMsg('mc-u1', 0), mkMsg('mc-u2', 1)],
+        messages: [mkMsg('mc-u1'), mkMsg('mc-u2')],
       }
       db.indexSession(params)
       expect(db.rawAll<{ c: number }>(
@@ -262,7 +257,7 @@ describe('v24 dual-hash — BigInt read-back regression (plan-critic catch)', ()
       )[0].c).toBe(2)
 
       // Reindex with fewer messages — stale registration must not survive.
-      db.indexSession({ ...params, messageCount: 1, messages: [mkMsg('mc-u1', 0)] })
+      db.indexSession({ ...params, messageCount: 1, messages: [mkMsg('mc-u1')] })
       expect(db.rawAll<{ c: number }>(
         `SELECT COUNT(*) AS c FROM message_uuids WHERE session_hash = ${hash64('sess-mc')}`,
       )[0].c).toBe(1)
@@ -272,7 +267,7 @@ describe('v24 dual-hash — BigInt read-back regression (plan-critic catch)', ()
       // reusing them here would register at most one row.
       db.indexSession({
         ...params, sessionId: 'sub-mc', filePath: '/tmp/sub-mc.jsonl',
-        messages: [mkMsg('sub-u1', 0), mkMsg('sub-u2', 1)],
+        messages: [mkMsg('sub-u1'), mkMsg('sub-u2')],
       })
       db.rawExec(`INSERT INTO subagent_sessions (id, parent_session_id, file_path) VALUES ('sub-mc', 'sess-mc', '/tmp/sub-mc.jsonl')`)
       expect(db.rawAll<{ c: number }>(

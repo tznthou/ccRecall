@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import path from 'node:path'
 import type { IndexerStatus, ParsedLine, ParsedSession } from './types.js'
-import type { MessageInput } from './database.js'
 import { Database } from './database.js'
 import { scanProjects, scanSubagents } from './scanner.js'
 import { parseSession } from './parser.js'
@@ -33,28 +32,6 @@ export function deduplicateTokensByRequestId(lines: ParsedLine[]): ParsedLine[] 
     }
     return line
   })
-}
-
-/** ParsedLine[] → MessageInput[]（加上 sequence，去除 parser-only 欄位） */
-function toMessageInputs(lines: ParsedLine[]): MessageInput[] {
-  return lines.map((msg, idx) => ({
-    type: msg.type,
-    uuid: msg.uuid,
-    role: msg.role,
-    contentText: msg.contentText,
-    contentJson: msg.contentJson,
-    hasToolUse: msg.hasToolUse,
-    hasToolResult: msg.hasToolResult,
-    toolNames: msg.toolNames,
-    timestamp: msg.timestamp,
-    sequence: idx,
-    rawJson: msg.rawJson,
-    inputTokens: msg.inputTokens,
-    outputTokens: msg.outputTokens,
-    cacheReadTokens: msg.cacheReadTokens,
-    cacheCreationTokens: msg.cacheCreationTokens,
-    model: msg.model,
-  }))
 }
 
 /**
@@ -209,7 +186,7 @@ export async function runIndexer(
         filesTouched: summary.filesTouched,
         toolsUsed: summary.toolsUsed,
         sessionFiles,
-        messages: toMessageInputs(messages),
+        messages,
       })
       db.saveSessionTopics(s.sessionId, s.projectId, topics)
     })
@@ -279,7 +256,7 @@ export async function runIndexer(
             fileMtime: sub.fileMtime,
             startedAt: parsed.startedAt,
             endedAt: parsed.endedAt,
-            messages: toMessageInputs(deduplicateTokensByRequestId(parsed.messages)),
+            messages: deduplicateTokensByRequestId(parsed.messages),
           })
         })
       }

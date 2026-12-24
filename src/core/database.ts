@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync } from 'node:fs'
 import { ensureCcrecallDir, secureCcrecallFile } from './secure-dir.js'
 import path from 'node:path'
-import type { Project, SessionMeta, SearchOptions, SessionSearchPage, SessionFile, FileOperation, OutcomeStatus, FileHistoryEntry, SubagentSession, SessionFileInput, Memory, MemoryType, Topic, InjectionSource } from './types.js'
+import type { Project, SessionMeta, SearchOptions, SessionSearchPage, SessionFile, FileOperation, OutcomeStatus, FileHistoryEntry, SessionFileInput, Memory, MemoryType, Topic, InjectionSource } from './types.js'
 import { scrubErrorMessage } from './log-safe.js'
 
 /** 64-bit signed hash for message_uuids (v24 dual-hash schema). First 8 bytes
@@ -59,24 +59,11 @@ export interface MemoryInput {
  *  inferred from the request. */
 export type MemoryOrigin = 'explicit' | 'agent-inferred'
 
-/** 寫入 messages 時使用的參數型別 */
+/** indexSession 對每則訊息實際讀取的欄位：uuid 供去重登記，token 供彙總 */
 export interface MessageInput {
-  type: string
   uuid: string | null
-  role: string | null
-  contentText: string | null
-  contentJson: string | null
-  hasToolUse: boolean
-  hasToolResult: boolean
-  toolNames: string[]
-  timestamp: string | null
-  sequence: number
-  rawJson: string | null
   inputTokens: number | null
   outputTokens: number | null
-  cacheReadTokens: number | null
-  cacheCreationTokens: number | null
-  model: string | null
 }
 
 /** indexSession 的參數型別 */
@@ -1537,44 +1524,6 @@ export class Database {
     )
   }
 
-  /** 取得指定 parent session 下的所有 subagent sessions */
-  getSubagentSessions(parentSessionId: string): SubagentSession[] {
-    const rows = this.db.prepare(
-      `SELECT id, parent_session_id, agent_type, file_path, file_size, file_mtime,
-              message_count, started_at, ended_at, created_at
-       FROM subagent_sessions WHERE parent_session_id = ? ORDER BY started_at`,
-    ).all(parentSessionId) as Array<{
-      id: string
-      parent_session_id: string
-      agent_type: string | null
-      file_path: string
-      file_size: number | null
-      file_mtime: string | null
-      message_count: number
-      started_at: string | null
-      ended_at: string | null
-      created_at: string
-    }>
-
-    return rows.map(r => ({
-      id: r.id,
-      parentSessionId: r.parent_session_id,
-      agentType: r.agent_type,
-      filePath: r.file_path,
-      fileSize: r.file_size,
-      fileMtime: r.file_mtime,
-      messageCount: r.message_count,
-      startedAt: r.started_at,
-      endedAt: r.ended_at,
-      createdAt: r.created_at,
-    }))
-  }
-
-  /** 刪除指定 parent session 的所有 subagent sessions */
-  deleteSubagentSessions(parentSessionId: string): void {
-    this.db.prepare('DELETE FROM subagent_sessions WHERE parent_session_id = ?').run(parentSessionId)
-  }
-
   /** 刪除單一 subagent session。v24: message_uuids 無 FK CASCADE，手動清除。 */
   deleteSubagentSession(subagentId: string): void {
     const doDelete = this.db.transaction(() => {
@@ -2579,66 +2528,9 @@ export class Database {
     return info.changes > 0
   }
 
-  getMemoriesBySessionId(sessionId: string): Memory[] {
-    const rows = this.db.prepare(`
-      SELECT id, session_id, message_id, content, type, confidence, key, created_at
-      FROM memories
-      WHERE session_id = ?
-      ORDER BY id ASC
-    `).all(sessionId) as MemoryRow[]
-    return rows.map(mapMemoryRow)
-  }
-
   getMemoryCount(): number {
     const row = this.db.prepare('SELECT COUNT(*) AS c FROM memories').get() as { c: number }
     return row.c
-  }
-
-  /** Phase 4d lint: memories whose session_id references a session row that no
-   *  longer exists (user scrubbed ~/.claude/projects, or pre-index race). Manual
-   *  memories (session_id IS NULL) are not orphan candidates by definition. */
-  getOrphanMemoryIds(limit = 1000): Array<{ memoryId: number; sessionId: string }> {
-    // Capped — a bulk wipe of ~/.claude could otherwise return tens of thousands
-    // of rows into one JSON response, blocking the event loop on serialisation.
-    const rows = this.db.prepare(`
-      SELECT m.id AS memory_id, m.session_id
-      FROM memories m
-      WHERE m.session_id IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = m.session_id)
-      ORDER BY m.id ASC
-      LIMIT ?
-    `).all(limit) as Array<{ memory_id: number; session_id: string }>
-    return rows.map(r => ({ memoryId: r.memory_id, sessionId: r.session_id }))
-  }
-
-  /** Phase 4d lint: memories that have fully decayed — effective confidence under
-   *  threshold AND never accessed AND older than `ageDays`. Strict `>` on age so
-   *  callers can use 90 as "more than 90 days" without fencepost ambiguity. */
-  getStaleMemoryIds(opts: { effectiveConfidence: number; ageDays: number }): Array<{
-    memoryId: number
-    ageDays: number
-    effectiveConfidence: number
-  }> {
-    const rows = this.db.prepare(`
-      SELECT memory_id, age_days, effective_confidence
-      FROM (
-        SELECT
-          m.id AS memory_id,
-          m.access_count,
-          (julianday('now') - julianday(COALESCE(m.last_accessed, m.created_at))) AS age_days,
-          ${Database.EFFECTIVE_CONFIDENCE} AS effective_confidence
-        FROM memories m
-      )
-      WHERE access_count = 0 AND age_days > ? AND effective_confidence < ?
-      ORDER BY memory_id ASC
-    `).all(opts.ageDays, opts.effectiveConfidence) as Array<{
-      memory_id: number; age_days: number; effective_confidence: number
-    }>
-    return rows.map(r => ({
-      memoryId: r.memory_id,
-      ageDays: r.age_days,
-      effectiveConfidence: r.effective_confidence,
-    }))
   }
 
   /** Phase 4d: fetch a batch of memories with everything the compression pipeline
@@ -2883,13 +2775,6 @@ export class Database {
       ? this.db.prepare('SELECT COUNT(*) AS c FROM knowledge_map WHERE project_id = ?').get(projectId) as { c: number }
       : this.db.prepare('SELECT COUNT(*) AS c FROM knowledge_map').get() as { c: number }
     return row.c
-  }
-
-  getSessionTopicKeys(sessionId: string): string[] {
-    const rows = this.db.prepare(
-      'SELECT topic_key FROM session_topics WHERE session_id = ? ORDER BY topic_key',
-    ).all(sessionId) as Array<{ topic_key: string }>
-    return rows.map(r => r.topic_key)
   }
 
   getTopic(topicKey: string, projectId: string): Topic | null {
