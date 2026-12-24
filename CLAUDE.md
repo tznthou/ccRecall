@@ -40,7 +40,7 @@
   終端機 ccdm ──────────────────────────┐                               ├── memory_topics
   Orca chat SessionEnd → backfill --hook┴→ claude -p → MCP recall_save →├── knowledge_map
   手動 recall_save ────────────────────────────────→                    ├── injection_log
-索引（唯讀來源）                                                        └── sessions/messages
+索引（唯讀來源）                                                        └── sessions/message_uuids
   ~/.claude/**/*.jsonl → watcher → scanner → parser → summarizer → indexer ↑
 ```
 
