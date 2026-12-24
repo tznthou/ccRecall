@@ -6,13 +6,11 @@ import { scrubErrorMessage } from './log-safe.js'
 /**
  * Phase 4d: mutable-memory compression pipeline.
  *
- * Stages a memory through three levels (L0 raw → L1 summary → L2 conclusion)
- * based on age, access, and effective confidence gates. Session-backed memories
- * sample `sessions.summary_text`/`intent_text` so L1/L2 content is derived from
- * the original source rather than repeatedly truncating a truncated string.
- * Manual memories, orphaned rows, and memories sharing a session with sibling
- * memories (summary_text describes the whole session, not one memory within
- * it) fall back to syntactic truncation.
+ * Stages a memory through three levels (L0 raw → L1 excerpt → L2 shorter excerpt)
+ * based on age, access, and effective confidence gates. Each level is the start
+ * of the memory's own `content`, cut to a character budget. The owning session's
+ * `summary_text`/`intent_text` are never used: they describe the whole session,
+ * so they would replace the knowledge the memory was saved for.
  *
  * Compression shortens `content`, which search and injection read. The text it
  * replaces at L0 → L1 stays in `original_content`, served only by key lookup
@@ -33,9 +31,8 @@ const DELETE_AGE_DAYS = 60
 
 // Syntactic truncation budgets (chars, not tokens — kept deliberately small so
 // even multi-byte languages stay well under 1KB of storage per row).
-const L1_MANUAL_TRUNCATE = 150
-const L2_MANUAL_TRUNCATE = 80
-const L2_SUMMARY_TRUNCATE = 100
+const L1_TRUNCATE = 150
+const L2_TRUNCATE = 80
 
 const DEFAULT_BATCH_SIZE = 50
 
@@ -63,29 +60,6 @@ export function truncate(text: string, maxChars: number): string {
   return text.slice(0, maxChars).trimEnd() + '...'
 }
 
-function deriveL1Content(c: CompressionCandidate): string {
-  // Session-backed: prefer the indexer-written summary as the compressed form.
-  // When the session row is missing (deleted manually, or pre-index race), or
-  // another memory shares this sessionId, fall through to syntactic truncation
-  // — summary_text is session-wide, so reusing it across sibling memories would
-  // collapse their distinct content into byte-identical duplicates.
-  if (c.sessionId && !c.hasSiblingMemories) {
-    const summary = c.summaryText?.trim()
-    if (summary) return summary
-  }
-  return truncate(c.content, L1_MANUAL_TRUNCATE)
-}
-
-function deriveL2Content(c: CompressionCandidate): string {
-  if (c.sessionId && !c.hasSiblingMemories) {
-    const intent = c.intentText?.trim()
-    if (intent) return intent
-    const summary = c.summaryText?.trim()
-    if (summary) return truncate(summary, L2_SUMMARY_TRUNCATE)
-  }
-  return truncate(c.content, L2_MANUAL_TRUNCATE)
-}
-
 export function planTransition(c: CompressionCandidate): CompressionAction {
   const level = c.compressionLevel
   if (level === 0) {
@@ -94,13 +68,13 @@ export function planTransition(c: CompressionCandidate): CompressionAction {
       && c.accessCount < L1_ACCESS_MAX
       && c.effectiveConfidence < L1_EFFECTIVE_CONFIDENCE_MAX
     ) {
-      return { kind: 'compress', toLevel: 1, newContent: deriveL1Content(c) }
+      return { kind: 'compress', toLevel: 1, newContent: truncate(c.content, L1_TRUNCATE) }
     }
     return { kind: 'skip', reason: 'L0 gates not met' }
   }
   if (level === 1) {
     if (c.ageDays >= L2_AGE_DAYS && c.accessCount < L2_ACCESS_MAX) {
-      return { kind: 'compress', toLevel: 2, newContent: deriveL2Content(c) }
+      return { kind: 'compress', toLevel: 2, newContent: truncate(c.content, L2_TRUNCATE) }
     }
     return { kind: 'skip', reason: 'L1 gates not met' }
   }
