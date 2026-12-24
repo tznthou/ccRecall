@@ -41,6 +41,24 @@ const PROMPT_RECALL_DEFAULT_LIMIT = 2
 // times, so this bounds pathology rather than normal use.
 const PROMPT_RECALL_MAX_MEMORIES_PER_SESSION = 8
 
+// Openings of prompts that tools submit on the user's behalf: background-task
+// notifications, Orca worker dispatches, and messages relayed between agents
+// (the rule is four U+2500 characters).
+const MACHINE_PROMPT_PREFIXES = [
+  '<task-notification>',
+  'You are working inside Orca, a multi-agent IDE. You are a dispatched worker.',
+  '──── From: ',
+]
+
+/** UserPromptSubmit also fires for prompts no person typed. The paths and
+ *  boilerplate in those collide with memory topics, so they pull in unrelated
+ *  memories, which then stay in the context and use up the session's ceiling.
+ *  Matches only at the very start, case-sensitively: a person asking about one
+ *  of these markers mid-sentence still gets recall. Expects trimmed input. */
+function isMachinePrompt(q: string): boolean {
+  return MACHINE_PROMPT_PREFIXES.some(prefix => q.startsWith(prefix))
+}
+
 function isLoopbackOrigin(origin: string | undefined): boolean {
   if (!origin) return true
   try {
@@ -308,6 +326,7 @@ export function createRequestHandler(
       })
 
       if (!q) { empty(false); return }
+      if (isMachinePrompt(q)) { empty(false); return }
 
       // Topic extraction is pure CPU and frequently returns nothing (a prompt
       // with no specific subject), so it runs before any database work — this

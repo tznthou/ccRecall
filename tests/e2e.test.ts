@@ -444,6 +444,68 @@ describe('E2E: index → search → HTTP', () => {
       expect(chars).toBeLessThanOrEqual(5 * 150)
     })
 
+    // Tools submit prompts too, and their boilerplate collides with memory
+    // topics. Every case asks about the same memory with the same words, so the
+    // only thing that differs between "injected" and "not" is the opening.
+    describe('machine-generated prompts', () => {
+      const PROJECT = '-machine-project'
+      const MATCHING_WORDS = 'harvester atomicity constraint'
+      const TASK_NOTIFICATION = '<task-notification>'
+      const ORCA_DISPATCH = 'You are working inside Orca, a multi-agent IDE. You are a dispatched worker.'
+      const RELAYED_MESSAGE = '──── From: '
+      let memoryId: number
+
+      beforeEach(() => {
+        memoryId = saveWithTopics({
+          sessionId: null, messageId: null,
+          content: 'harvester atomicity constraint discovered during phase three',
+          type: 'discovery',
+          projectId: PROJECT,
+          confidence: 0.9,
+          key: 'machine-prompt-target',
+        })
+      })
+
+      const ask = async (q: string, sessionId: string) => {
+        const params = new URLSearchParams({ project: PROJECT, q, sessionId, limit: '2' })
+        const { status, body } = await fetch(`http://127.0.0.1:${port}/memory/prompt?${params}`)
+        return { status, body: body as { memories: unknown[]; emittedIds: number[]; throttled: boolean } }
+      }
+      const loggedInjections = (sessionId: string): number =>
+        db.rawAll<{ session_id: string | null }>('SELECT session_id FROM injection_log')
+          .filter(r => r.session_id === sessionId).length
+
+      it('control: an ordinary prompt with the same words gets the memory', async () => {
+        const { status, body } = await ask(MATCHING_WORDS, 's-human')
+        expect(status).toBe(200)
+        expect(body.emittedIds).toEqual([memoryId])
+        expect(loggedInjections('s-human')).toBe(1)
+      })
+
+      it.each([
+        ['task notification', `${TASK_NOTIFICATION}\n<summary>${MATCHING_WORDS}</summary>`],
+        ['Orca worker dispatch', `${ORCA_DISPATCH}\n${MATCHING_WORDS}`],
+        ['relayed agent message', `${RELAYED_MESSAGE}worker ────\n${MATCHING_WORDS}`],
+      ])('injects nothing for a prompt that opens as: %s', async (_name, q) => {
+        const { status, body } = await ask(q, 's-machine')
+        expect(status).toBe(200)
+        expect(body.memories).toEqual([])
+        expect(body.throttled).toBe(false)
+        expect(loggedInjections('s-machine')).toBe(0)
+      })
+
+      it.each([
+        ['task notification', `why does ${TASK_NOTIFICATION} mention ${MATCHING_WORDS}`],
+        ['Orca worker dispatch', `the preamble says "${ORCA_DISPATCH}" and then ${MATCHING_WORDS}`],
+        ['relayed agent message', `what does ${RELAYED_MESSAGE}worker mean for ${MATCHING_WORDS}`],
+      ])('still injects when the %s marker appears mid-sentence', async (_name, q) => {
+        const { status, body } = await ask(q, 's-quoting')
+        expect(status).toBe(200)
+        expect(body.emittedIds).toEqual([memoryId])
+        expect(loggedInjections('s-quoting')).toBe(1)
+      })
+    })
+
     it('rejects without project param', async () => {
       const { status } = await fetch(`http://127.0.0.1:${port}/memory/prompt?q=anything`)
       expect(status).toBe(400)
