@@ -36,9 +36,10 @@ const PROMPT_RECALL_MAX_TOKENS = 170
 const PROMPT_RECALL_DEFAULT_LIMIT = 2
 // 8 MEMORIES — not eight injections. The ceiling is counted in delivered rows
 // because that is what injection_log records (one row per memory), so at the
-// default limit it permits four injections, ≈480 tokens of permanent weight in
-// the longest sessions. Sessions rarely change subject more than a handful of
-// times, so this bounds pathology rather than normal use.
+// default limit it permits four injections that deliver two memories each (up
+// to 4 × 170 = 680 tokens of permanent weight), or eight that deliver one.
+// Sessions rarely change subject more than a handful of times, so this bounds
+// pathology rather than normal use.
 const PROMPT_RECALL_MAX_MEMORIES_PER_SESSION = 8
 
 // Openings of prompts that tools submit on the user's behalf: background-task
@@ -122,8 +123,7 @@ export interface RequestHandlerOptions {
    *  to 'unknown' only because tests use createServer(db) without options. */
   version?: string
   /** SQLite path reported in /health so operators can confirm the daemon is
-   *  writing where they expect. Empty string falls back to the current TODO
-   *  behaviour, which matches pre-0.1.3 clients that ignored the field. */
+   *  writing where they expect. Reported as an empty string when omitted. */
   dbPath?: string
   /** Cached PRAGMA integrity_check result for /health. Structural type so
    *  tests can inject a stub without depending on the real class. Omit to
@@ -280,7 +280,6 @@ export function createRequestHandler(
       return
     }
 
-    // GET /memory/startup?project=...&limit=...&maxTokens=...&q=<fallback>
     // GET /memory/prompt — mid-conversation recall (L1), backing the
     // UserPromptSubmit hook. SessionStart fires once and everything after it ran
     // with no memory access at all; this is the second trigger point.
@@ -381,8 +380,10 @@ export function createRequestHandler(
       return
     }
 
-    // SessionStart-tier retrieval: cold + recent-conf + FTS fallback,
-    // closes the keyword echo chamber (see memory #119 / pi-plan 2026-05-13).
+    // GET /memory/startup?project=...&limit=...&maxTokens=...&q=<fallback>
+    // SessionStart-tier retrieval: cross-project + cold + recent-conf + FTS
+    // fallback (see getStartupMemories), closes the keyword echo chamber (see
+    // memory #119 / pi-plan 2026-05-13).
     if (req.method === 'GET' && path === '/memory/startup') {
       if (!isLoopbackOrigin(req.headers.origin)) {
         sendJson(res, 403, { error: 'cross-origin requests forbidden' })

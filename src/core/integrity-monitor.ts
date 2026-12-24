@@ -56,7 +56,7 @@ export class IntegrityMonitor {
 
   /** Start the periodic checker. Kicks off an immediate first tick (non-blocking)
    *  so the /health endpoint has a value to report as soon as the HTTP listener
-   *  comes up. Timer is unref'd — coordinator.stop() is the clean shutdown path. */
+   *  comes up. Timer is unref'd — stop() is the clean shutdown path. */
   start(): void {
     if (this.timer) return
     void this.tick()

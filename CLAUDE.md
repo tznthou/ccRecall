@@ -4,7 +4,7 @@
 
 ## 定位
 
-本地背景服務，讀取 Claude Code 對話歷史，讓 AI 在未來 session 中按需記憶——不全部載入，只注入最相關的片段（<300 tokens）。
+本地背景服務，讀取 Claude Code 對話歷史，讓 AI 在未來 session 中按需記憶——不全部載入，只注入最相關的片段（SessionStart 預設上限 400 tokens）。
 
 核心模組從 ccRewind 抽取（parser, scanner, summarizer, database, indexer），新增記憶層、HTTP API、元認知索引。
 
@@ -22,7 +22,7 @@
 - DB: better-sqlite3 + FTS5（同步 API，零外部依賴）
 - HTTP: 輕量 HTTP server（localhost only）
 - 摘要引擎: 規則式（零 API 成本），不依賴 LLM
-- 純唯讀應用——絕對不修改 `~/.claude/` 下的任何檔案
+- 對 `~/.claude/` 唯讀——絕對不修改其中任何檔案。唯一例外：使用者自己執行 `ccmem install-hooks`／`uninstall-hooks` 時，會改 `settings.json` 裡的 hook 條目，並先備份原檔
 - JSONL parser 採寬容模式：未知結構保留 raw JSON，不中斷解析
 - 不用 Docker、不用 Electron、不用向量資料庫
 
@@ -61,9 +61,12 @@ session 由 `ccrecall-extract`（zsh alias `ccdm`）收尾時抽取。SessionEnd
 
 ## 參考文件（需要時再讀）
 
-- 架構設計: `.claude/pi-research/ccrewind-memory-service-architecture.md`
+- 架構設計: `docs/research/ccrewind-memory-service-architecture.md`
+- 元認知設計: `docs/research/ai-long-term-memory-design.md`
+
+以下不進版控，只有主 checkout 有，clone 或 worktree 裡看不到：
+
 - AI 記憶全景: `.claude/pi-research/ai-memory-systems-landscape.md`
-- 元認知設計: `.claude/pi-research/ai-long-term-memory-design.md`
 - Obsidian 記憶研究: `.claude/pi-research/obsidian-ai-deep-memory.md`
 - Hooks 注入可行性: `.claude/pi-research/hooks-context-injection-feasibility.md`
 - LLM Wiki 範式分析: `.claude/pi-research/llm-wiki-karpathy-analysis.md`

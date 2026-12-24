@@ -8,10 +8,10 @@ import { fileURLToPath } from 'node:url'
  * Claude Code hooks installer for ccRecall.
  *
  * Mirrors the install-daemon / uninstall-daemon pattern: a single CLI
- * subcommand writes SessionStart + SessionEnd entries into the user's
+ * subcommand writes an entry for every hook in HOOK_EVENTS into the user's
  * `~/.claude/settings.json` instead of making them hand-edit JSON.
  *
- * Design decisions (see .claude/pi-plans/fix-dogfood-issues-0-1-3.md):
+ * Design decisions:
  * - HOOKS_DIR resolution uses `import.meta.url` only, so npm/pnpm/yarn/npx
  *   global installs all work without asking the package manager for a path.
  * - Merge is idempotent: re-running install is a no-op; stale entries whose
@@ -73,7 +73,7 @@ export interface HookPathOverrides {
   nodeBin?: string
 }
 
-/** Resolve absolute paths for the two hook scripts. Uses `import.meta.url` as
+/** Resolve absolute paths for the hook scripts. Uses `import.meta.url` as
  *  the ground truth — the CLI and the bundled hooks ship together in the same
  *  package tree, so computing the hooks dir relative to the compiled CLI file
  *  works the same across npm global, pnpm global, yarn global, npx, and
@@ -195,7 +195,7 @@ export interface MergeResult {
   actions: Array<{ event: HookEvent; action: 'added' | 'rewritten' | 'unchanged' }>
 }
 
-/** Apply our SessionStart + SessionEnd entries to the settings object.
+/** Apply our entry for every hook in HOOK_EVENTS to the settings object.
  *  - exact command match anywhere under the event → unchanged
  *  - any entry whose command path basename is our script → rewrite in place
  *  - otherwise → append a new HookBlock with just our entry

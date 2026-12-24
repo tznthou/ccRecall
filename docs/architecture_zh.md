@@ -4,7 +4,7 @@
 
 這不是 tutorial。想裝 ccRecall 來用請看 [tutorial_zh.md](tutorial_zh.md)。想知道 daemon 為什麼要跑三個 timer 而不是一個、為什麼 `awaitWriteFinish` 要設 500ms、為什麼 `/session/end` 明明可以重用 watcher 卻選擇繞過它——這篇是為你寫的。
 
-Source code 是 truth。像 `src/core/watcher.ts:73` 這種指標帶你直接跳過去看。下面寫的是那些塞不進 code comment 的推論跟取捨。
+Source code 是 truth。像 `src/core/watcher.ts` 的 `scheduleIncrementalScan` 這種檔名加函式名的指標，帶你直接跳過去看。下面寫的是那些塞不進 code comment 的推論跟取捨。
 
 ---
 
@@ -35,7 +35,7 @@ Source code 是 truth。像 `src/core/watcher.ts:73` 這種指標帶你直接跳
 
 ## Bootstrap：為何要 await 第一次索引
 
-`src/index.ts:92-152`
+`src/index.ts` 的 `startDaemon`
 
 順序有講究：
 
@@ -107,14 +107,14 @@ Memory 不是 watcher 建的。Watcher 把 **session summary** 寫進 `sessions`
 
 Session 的 JSONL 只要使用者一直 resume 就會一直長。Watcher 看得到檔案寫入、看不到 session 生命週期——只有 Claude Code 知道 session 什麼時候真的結束，而需要這個時刻的兩個消費者（這裡的索引確認、extraction wrapper 的 `/session/last` 查詢）都只要它發生一次；所以才靠 hook。
 
-`hooks/session-end.mjs:82` 那個 `reason: 'resume'` 的 filter 是 contract 的另一半——resume 不算 end event，跳過。
+`hooks/session-end.mjs` 的 `main` 裡那個 `reason: 'resume'` 的 filter 是 contract 的另一半——resume 不算 end event，跳過。
 
 ### rescueReindex：刻意繞過
 
 Hook 觸發時 daemon 可能還沒看到那個 JSONL（fresh-session race：hook fire 比 chokidar `add` event 更早），endpoint 會先 `rescueReindex` 再放棄。關鍵：
 
 ```ts
-// src/index.ts:143
+// src/index.ts, startDaemon
 const server = createServer(db, {
   rescueReindex: coalesceRescue(() => runIndexer(db)),
   ...
@@ -152,7 +152,7 @@ v0.5.0 下了結論：journal 管線、rule scorer、harvest 分支整組移除�
 | 選擇 | 替代方案 | 為什麼 |
 |---|---|---|
 | 事件驅動 + 10min backstop | 純每 N 秒 polling | 閒置時 polling 浪費工；純事件抓不到 APFS/NFS 邊角。Backstop 是保險不是主線 |
-| Rule-based summarizer（零 LLM）| 呼叫 Claude 做 summary | 每個 session 都燒錢。Rule-based 覆蓋主流形狀；邊角 fallback 到 `discovery` confidence 0.7，Claude recall 時自己判 |
+| Rule-based summarizer（零 LLM）| 呼叫 Claude 做 summary | 每個 session 都燒錢。Rule-based 覆蓋主流形狀 |
 | 每引擎獨立 single-flight | 一個 global lock | Global lock 會讓壓縮擋索引反之亦然。per-engine 隔離爆炸半徑 |
 | Session 收尾信號靠 hook | Watcher 側偵測 | 只有 Claude Code 知道 session 真正什麼時候結束。Watcher 看到的是檔案寫入，不是 session 生命週期 |
 | Rescue 繞 single-flight | Rescue 尊重 single-flight | Rescue 是 blocking HTTP request。被 watcher 的 `dirty` flag 默默吞掉會讓 hook 收到 404。確定執行贏過一致性 |
@@ -163,9 +163,7 @@ v0.5.0 下了結論：journal 管線、rule scorer、harvest 分支整組移除�
 
 ## 已知限制
 
-故意**不**把具體數字寫死在本文——這種東西壞得快。現況請看：
-
-- Open issues：[#11](https://github.com/tznthou/ccRecall/issues/11)（WAL/VACUUM 物理壓縮——0.2.0 已把 VACUUM 移出 daemon startup，部分緩解）、[#13](https://github.com/tznthou/ccRecall/issues/13)（FTS5 CJK edge cases）
+故意**不**把清單寫死在本文——這種東西壞得快。現況請看 [open issues](https://github.com/tznthou/ccRecall/issues)。
 
 真實狀態永遠以 `gh issue list` + 專案筆記為準，不是本檔。
 
@@ -173,15 +171,15 @@ v0.5.0 下了結論：journal 管線、rule scorer、harvest 分支整組移除�
 
 ## 要繼續追哪些 source
 
-| 問題 | file:line |
+| 問題 | 位置 |
 |---|---|
 | Bootstrap 順序長怎樣 | `src/index.ts`（grep `startDaemon`） |
-| Watcher 怎麼決定什麼時候 scan | `src/core/watcher.ts:73-109` |
-| runIndexer 實際做什麼 | `src/core/indexer.ts:62-271` |
+| Watcher 怎麼決定什麼時候 scan | `src/core/watcher.ts`（grep `scheduleIncrementalScan`、`runScan`） |
+| runIndexer 實際做什麼 | `src/core/indexer.ts`（grep `runIndexer`） |
 | Session 結束後 memory 怎麼寫入 | `scripts/post-session-extract.sh` + `scripts/extraction-prompt.md` |
 | Summarizer 吐什麼出來 | `src/core/summarizer.ts`（grep `summarizeSession`） |
-| 為什麼 `reason: 'resume'` 要跳 | `hooks/session-end.mjs:82` |
-| Compression 怎麼排程 | `src/core/maintenance-coordinator.ts:48-54` |
+| 為什麼 `reason: 'resume'` 要跳 | `hooks/session-end.mjs`（grep `main`） |
+| Compression 怎麼排程 | `src/core/maintenance-coordinator.ts`（grep `start`） |
 | v24 砍刀場 migration 在哪定義 | `src/core/database.ts`（grep `version: 24`） |
 | 雙 hash 去重登記表怎麼運作 | `src/core/database.ts`（grep `hash64`） |
 

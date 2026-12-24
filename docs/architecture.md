@@ -4,7 +4,7 @@
 
 This isn't a tutorial. If you want to install ccRecall and use it, read [tutorial.md](tutorial.md). If you're wondering *why* the daemon runs three timers instead of one, why `awaitWriteFinish` is set to 500ms, or why `/session/end` bypasses the watcher it could have reused — you're in the right place.
 
-The source code is the ground truth. Paths like `src/core/watcher.ts:73` point you there. Everything below is the reasoning that didn't fit into code comments.
+The source code is the ground truth. Paths and function names like `scheduleIncrementalScan` in `src/core/watcher.ts` point you there. Everything below is the reasoning that didn't fit into code comments.
 
 ---
 
@@ -35,7 +35,7 @@ Each engine has a distinct responsibility, and the `single-flight` guards aren't
 
 ## Bootstrap: Why We Await the Initial Index
 
-`src/index.ts:92-152`
+`startDaemon` in `src/index.ts`
 
 The order matters:
 
@@ -109,14 +109,14 @@ Memories don't get created by the watcher. The watcher writes **session summarie
 
 A session's JSONL can grow forever if the user keeps resuming. The watcher sees file writes, not session lifecycle — only Claude Code knows when a session actually ends, and both consumers of that moment (the index confirm here, the extraction wrapper's `/session/last` query) need it exactly once; hence the hook.
 
-The `reason: 'resume'` filter in `hooks/session-end.mjs:82` is the other half of that contract — a resumed session is *not* an end event, so we skip it.
+The `reason: 'resume'` filter in `main` (`hooks/session-end.mjs`) is the other half of that contract — a resumed session is *not* an end event, so we skip it.
 
 ### rescueReindex: intentional bypass
 
 When the hook fires and the daemon hasn't seen the JSONL yet (fresh-session race: the hook fires before chokidar's `add` event settles), the endpoint calls `rescueReindex` before giving up. Crucially:
 
 ```ts
-// src/index.ts:143
+// src/index.ts, startDaemon
 const server = createServer(db, {
   rescueReindex: coalesceRescue(() => runIndexer(db)),
   ...
@@ -154,7 +154,7 @@ v0.5.0 drew the conclusion: the journal pipeline, the rule scorer, and the harve
 | Choice | Alternative | Why |
 |---|---|---|
 | Event-driven + 10min backstop | Pure polling every N seconds | Polling wastes work when idle; pure events miss APFS/NFS edges. Backstop is safety net, not primary path. |
-| Rule-based summarizer (zero LLM) | Call Claude for summaries | Every session would cost money. Rule-based covers the common shape; outliers fall into `discovery` confidence 0.7 and Claude can judge on recall. |
+| Rule-based summarizer (zero LLM) | Call Claude for summaries | Every session would cost money. Rule-based covers the common shape. |
 | Three per-engine single-flights | One global lock | A global lock means compression blocks indexing and vice versa. Per-engine isolates blast radius to its own job. |
 | Hook-driven session-end signal | Watcher-driven detection | Only Claude Code knows when a session *really* ends. Watcher sees file writes, not session lifecycle. |
 | Rescue bypasses single-flight | Rescue respects single-flight | Rescue is a blocking HTTP request. Getting dropped silently by the watcher's `dirty` flag would turn into a 404 to the hook. Deterministic execution wins. |
@@ -165,9 +165,7 @@ v0.5.0 drew the conclusion: the journal pipeline, the rule scorer, and the harve
 
 ## Known Limitations
 
-These are deliberately **not** pinned to values in this doc body — they rot fast. Current state lives elsewhere:
-
-- Open issues: [#11](https://github.com/tznthou/ccRecall/issues/11) (WAL/VACUUM physical compaction — partly addressed in 0.2.0 by moving VACUUM out of daemon startup), [#13](https://github.com/tznthou/ccRecall/issues/13) (FTS5 CJK edge cases)
+These are deliberately **not** listed in this doc body — they rot fast. Current state lives in the [open issues](https://github.com/tznthou/ccRecall/issues).
 
 Authoritative state is always `gh issue list` plus project notes, not this file.
 
@@ -175,15 +173,15 @@ Authoritative state is always `gh issue list` plus project notes, not this file.
 
 ## Where to Look Next
 
-| Question | File:line |
+| Question | Where |
 |---|---|
 | What does the bootstrap sequence look like? | `src/index.ts` (grep `startDaemon`) |
-| How does the watcher decide when to scan? | `src/core/watcher.ts:73-109` |
-| What does runIndexer actually do? | `src/core/indexer.ts:62-271` |
+| How does the watcher decide when to scan? | `src/core/watcher.ts` (grep `scheduleIncrementalScan`, `runScan`) |
+| What does runIndexer actually do? | `src/core/indexer.ts` (grep `runIndexer`) |
 | How do memories get written after a session? | `scripts/post-session-extract.sh` + `scripts/extraction-prompt.md` |
 | What does the summarizer produce? | `src/core/summarizer.ts` (grep `summarizeSession`) |
-| Why is `reason: 'resume'` skipped? | `hooks/session-end.mjs:82` |
-| How is compression scheduled? | `src/core/maintenance-coordinator.ts:48-54` |
+| Why is `reason: 'resume'` skipped? | `hooks/session-end.mjs` (grep `main`) |
+| How is compression scheduled? | `src/core/maintenance-coordinator.ts` (grep `start`) |
 | Where is the v24 knife-field migration defined? | `src/core/database.ts` (grep `version: 24`) |
 | How does the dual-hash dedup registry work? | `src/core/database.ts` (grep `hash64`) |
 

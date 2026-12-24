@@ -9,9 +9,11 @@ recall loop better without bloating the surface area?"
 - Open an issue first for any change bigger than a bug fix or a small doc tweak.
   Architecture is deliberately lean and I'd rather discuss scope upfront than
   ask you to undo work.
-- ccRecall is **read-only** against `~/.claude/`. PRs that write, modify, or
-  delete anything under that tree will be rejected.
-- ccRecall is **localhost only**. Network-exposing features (remote ingest,
+- ccRecall is **read-only** against `~/.claude/`, except for the hook entries in
+  `settings.json` that `ccmem install-hooks` / `uninstall-hooks` edits when the
+  user runs it. PRs that write, modify, or delete anything else under that tree
+  will be rejected.
+- ccRecall's server is **localhost only**. Network-exposing features (remote ingest,
   cloud sync, auth layers) are out of scope — if you need that, fork.
 
 ## Development setup

@@ -10,11 +10,11 @@ import { scrubErrorMessage } from './log-safe.js'
 /**
  * Phase 4e: JSONL watch mode.
  *
- * Watches ~/.claude/projects for JSONL changes so fresh-session harvests don't
- * race the SessionEnd hook (the JSONL may not exist when hook fires; chokidar
- * add event triggers an incremental reindex so /session/end finds the row on
- * retry). Single-flight — at most one runIndexer inflight; events arriving
- * during a scan mark dirty, triggering one follow-up scan after completion.
+ * Watches ~/.claude/projects for JSONL changes and reindexes incrementally, so
+ * sessions get indexed without waiting for the SessionEnd hook (the JSONL may
+ * not exist yet when that hook fires). Single-flight — at most one runIndexer
+ * inflight; events arriving during a scan mark dirty, triggering one follow-up
+ * scan after completion.
  * Periodic full-resync backstop covers events chokidar might miss on some
  * platforms (APFS rename edge cases, NFS, etc).
  */
@@ -155,8 +155,9 @@ export class JsonlWatcher {
     }
   }
 
-  /** Trigger a scan immediately, bypassing debounce. Intended for /session/end
-   *  rescue and integration tests. */
+  /** Trigger a scan immediately, bypassing debounce. Only tests call this: the
+   *  /session/end rescue calls runIndexer directly (see startDaemon in
+   *  src/index.ts), because a scan already in flight would drop this one. */
   async runNow(): Promise<void> {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer)

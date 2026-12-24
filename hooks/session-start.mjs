@@ -3,10 +3,11 @@
 // Wired via ~/.claude/settings.json hooks.SessionStart. Output on stdout is
 // prepended to Claude's context; errors go to stderr only.
 //
-// Strategy dispatch via CCRECALL_SESSION_START_STRATEGY (default: 'legacy'):
-//   - 'legacy'     : project-name FTS via /memory/query (with token budget)
-//   - 'startup-v1' : cold + recent-conf + FTS fallback via /memory/startup
-//                    (closes keyword echo chamber — memory #119)
+// Strategy dispatch via CCRECALL_SESSION_START_STRATEGY (default: 'startup-v1'):
+//   - 'startup-v1' : cross-project + cold + recent-conf + FTS fallback via
+//                    /memory/startup (closes keyword echo chamber — memory #119)
+//   - 'legacy'     : project-name FTS via /memory/query (with token budget);
+//                    any unrecognised value also lands here
 //   - 'off'        : no injection
 import http from 'node:http'
 import fs from 'node:fs'

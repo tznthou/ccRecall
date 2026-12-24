@@ -15,11 +15,11 @@ A local memory service for Claude Code — indexes your conversation history, re
 
 Five stances, non-negotiable:
 
-1. **Local-first.** Your machine, your data. No cloud, no accounts, no services beyond localhost.
+1. **Local-first.** Your machine, your data. No cloud, no accounts, no services of our own beyond localhost. What does leave goes to Claude, through Claude Code: the memories used in a session, and the conversation text that memory extraction reads ([what is sent, and how to turn it off](SECURITY.md#threat-model)).
 2. **SQLite is the API.** One `.db` file. `sqlite3` to inspect anything. Your memories are never a black box.
 3. **FTS5, not vectors.** Code conversations search for file paths, error messages, tool names — keywords, not vibes. At hundreds of sessions, embeddings solve a problem that doesn't exist.
 4. **LLM distills, human curates.** Sonnet extracts post-session (plan usage on a subscription, $0.21–0.39 a run on an API key). Auto memory holds decisions you name. ccRecall holds the long tail no one writes down by hand.
-5. **Read-only toward `~/.claude/`.** Reads your JSONL logs, never writes to Claude Code's state. Worst case: bad search results. Never: a broken setup.
+5. **Read-only toward `~/.claude/`.** Reads your JSONL logs, never writes to Claude Code's state. Worst case: bad search results. Never: a broken setup. The one exception is a command you run yourself: `ccmem install-hooks` / `uninstall-hooks` edits the hook entries in `settings.json`.
 
 ---
 
@@ -73,7 +73,7 @@ What the numbers don't show: without ccRecall, every session starts cold — you
 | **Watch mode** | chokidar-based JSONL watcher picks up new sessions within 2 s; periodic 10 min full-resync covers missed filesystem events |
 | **Rescue reindex** | `/session/end` and `/session/last` both retry a reindex on miss, and `/session/last` staleness-gates via `notBefore` — no fresh-session race between the hook, the wrapper, and the daemon |
 | **Auto-start (macOS)** | `ccmem install-daemon` registers a LaunchAgent so the service stays up across reboots |
-| **Read-only** | Never modifies `~/.claude/` — only reads JSONL logs |
+| **Read-only** | Only reads JSONL logs. Never modifies `~/.claude/` unless you run `ccmem install-hooks` or `uninstall-hooks`, which edit `settings.json` |
 
 ---
 
@@ -125,7 +125,7 @@ sequenceDiagram
     Note over CC,R: Session start
     CC->>H: SessionStart
     H->>R: GET /memory/startup
-    R-->>H: 3-tier memory pick (< 400 tokens)
+    R-->>H: 4-tier memory pick (≤ 400 tokens)
     H-->>CC: inject into context
     end
 
@@ -163,7 +163,7 @@ The `notBefore` gate keeps a stale session from being extracted twice; the subag
 | FTS5 | Full-text search | Built into SQLite, trigram tokenizer with LIKE fallback for short CJK / mixed-script queries |
 | Native `http` | HTTP server | No Express — minimal surface, localhost only |
 | chokidar | Filesystem watcher | Cross-platform JSONL change detection with 2 s debounce + single-flight |
-| vitest | Testing | 858 tests across 54 files, integration-style |
+| vitest | Testing | Integration-style |
 | `@modelcontextprotocol/sdk` | MCP server | stdio transport, shared SQLite via WAL |
 
 ---
@@ -213,8 +213,8 @@ Six endpoints, each with a live caller — v0.5.0 removed the other eight
 | Endpoint | Method | Description | Caller |
 |----------|--------|-------------|--------|
 | `/health` | GET | Service health + DB stats + integrity check status | CLI, extraction wrapper |
-| `/memory/startup?project=...` | GET | SessionStart-tier retrieval: cold + recent-confidence + FTS fallback, token-budgeted | SessionStart hook |
-| `/memory/query?q=...&limit=...&project=...` | GET | FTS5 search across memories with optional project filter | SessionStart hook (keyword tier) |
+| `/memory/startup?project=...` | GET | SessionStart-tier retrieval: cross-project + cold + recent-confidence + FTS fallback, token-budgeted | SessionStart hook |
+| `/memory/query?q=...&limit=...&project=...` | GET | FTS5 search across memories with optional project filter | SessionStart hook (only with `CCRECALL_SESSION_START_STRATEGY=legacy`) |
 | `/memory/prompt?project=...&q=...` | GET | Mid-conversation recall: topic lookup against the current prompt, per-session dedup and ceiling | UserPromptSubmit hook |
 | `/session/end` | POST | Confirm the just-ended session is indexed (rescue reindex on miss) | SessionEnd hook |
 | `/session/last?cwd=...` | GET | Most recent session metadata for a project path (staleness-gated via `notBefore`) | Extraction wrapper |
@@ -255,10 +255,11 @@ See [hooks/README.md](hooks/README.md) for SessionStart / UserPromptSubmit / Ses
 
 ## CLI Commands
 
-`@tznthou/ccrecall` ships two binaries:
+`@tznthou/ccrecall` ships three binaries:
 
 - **`ccmem`** — daemon launcher + admin commands
 - **`ccmem-mcp`** — MCP server (registered with Claude Code via `claude mcp add`)
+- **`ccmem-backfill`** — runs extraction for past sessions that were never extracted (`ccmem-backfill <sessionId>`)
 
 Daemon and hook lifecycle (macOS):
 
@@ -282,12 +283,12 @@ ccRecall lives alongside Claude Code's built-in auto memory (`~/.claude/projects
 
 |  | auto memory | ccRecall |
 |---|---|---|
-| **Write path** | Claude curates by hand — new `.md` file + MEMORY.md index line | Two tracks: rule-based session summaries (automatic, free) + opt-in Sonnet extraction (plan usage, or $0.21–0.39 a run on an API key; where most searchable memories come from) |
+| **Write path** | Claude curates by hand — new `.md` file + MEMORY.md index line | Two tracks: rule-based session summaries (automatic, free) + optional Sonnet extraction (opt-in from a terminal, on by default for Orca chat once the hooks are installed; plan usage, or $0.21–0.39 a run on an API key; where most searchable memories come from) |
 | **Read path** | Always in session context (MEMORY.md loads at session start) | On-demand MCP query when auto memory has no entry |
 | **Signal density** | High — facts worth naming | Long tail — everything the hook can extract |
 | **Typical use** | "Remember X" / "always Y" — durable preferences, decisions | "Didn't we fix that?" / "last time" — cross-session recall |
 
-**Default for saving:** write to auto memory, let the hook harvest ccRecall independently. Don't call `recall_save` to mirror a fact you already curated — duplicate writes just create noise.
+**Default for saving:** write to auto memory, and let post-session extraction fill ccRecall independently. Don't call `recall_save` to mirror a fact you already curated — duplicate writes just create noise.
 
 **Default for querying:** MEMORY.md is already in context — check the index first. Fall back to `recall_query` / `recall_context` only when the user references past work and auto memory has no matching entry.
 
@@ -376,8 +377,16 @@ ccRecall/
 │   │   ├── indexer.ts            # Indexing pipeline orchestrator
 │   │   ├── memory-service.ts     # Memory lifecycle (touch / delete / update)
 │   │   ├── compression.ts        # L0→L1→L2→delete state machine
+│   │   ├── compression-thresholds.ts  # When a memory is compressed or deleted
 │   │   ├── maintenance-coordinator.ts  # Background compression tick
+│   │   ├── integrity-monitor.ts  # Periodic PRAGMA integrity_check
 │   │   ├── watcher.ts            # chokidar JSONL watcher (Phase 4e)
+│   │   ├── token-budget.ts       # Token budget for injected memories
+│   │   ├── recall-telemetry.ts   # Query telemetry log
+│   │   ├── recall-hit-rate-report.ts  # Hit-rate analysis of that log
+│   │   ├── project-id.ts         # cwd → Claude Code project folder name
+│   │   ├── secure-dir.ts         # Owner-only permissions for ~/.ccrecall
+│   │   ├── version.ts            # Reads the package version
 │   │   └── log-safe.ts           # scrubErrorMessage — log-injection defence
 │   ├── api/
 │   │   ├── server.ts             # HTTP server
@@ -386,17 +395,23 @@ ccRecall/
 │   │   ├── server.ts             # MCP stdio server entry (shebang bin)
 │   │   └── tools.ts              # recall_query + recall_context + recall_save
 │   ├── cli/
-│   │   └── daemon.ts             # install-daemon / uninstall-daemon (macOS)
+│   │   ├── daemon.ts             # install-daemon / uninstall-daemon (macOS)
+│   │   ├── hooks-installer.ts    # install-hooks / uninstall-hooks
+│   │   └── cleanup.ts            # cleanup --orphans
 │   └── index.ts                  # HTTP entry point + subcommand dispatch
 ├── hooks/
 │   ├── session-start.mjs         # Inject memories on SessionStart (stdout)
+│   ├── user-prompt-submit.mjs    # Inject related memories on each prompt (stdout)
 │   ├── session-end.mjs           # POST /session/end on SessionEnd
+│   ├── lib/                      # Helpers shared by the hooks
 │   └── README.md                 # Hook installation guide
+├── scripts/                      # Post-session extraction, backfill, reports
+├── evaluation/                   # Does a memory improve the answer? (pnpm eval:demo)
 ├── docs/
 │   ├── tutorial.md               # End-user walkthrough (install → MCP → usage)
 │   ├── architecture.md           # Daemon design rationale (contributor-oriented)
 │   └── launchd.md                # macOS LaunchAgent install/troubleshoot
-├── tests/                        # 858 tests across 54 files (parser, scanner,
+├── tests/                        # Test suite (parser, scanner,
 │   │                             # summarizer, database, indexer, e2e, MCP,
 │   │                             # memories, hooks, watcher, CLI, migrations,
 │   │                             # FTS5 CJK edge cases, integrity monitor, ...)
@@ -427,13 +442,13 @@ The real trigger was simpler: I kept re-explaining the same architecture to Clau
 
 Each flows from the manifesto. Each was a conscious choice against a popular alternative.
 
-**Rule-based, with a ceiling.** The daemon uses heuristic extraction (regex patterns, tool usage analysis, outcome inference) for session summaries — zero API cost. For that job, "Edit x8, 5 files, committed" is more useful than a paragraph of prose. But rule-based has a ceiling: it handles structured signals (tool calls, file edits, commit messages) well; it misses discussion-only decisions, nuanced trade-offs, and anything that lives in natural language. That ceiling is why v0.4.1 added post-session Haiku extraction (~$0.001/session) — an LLM pass that catches what heuristics can't. In practice, the memories I actually search for mostly come from that post-session pass (on Sonnet since v0.9.0) or manual `recall_save`, not the rule-based layer. The daemon itself never calls an LLM; the LLM pass is opt-in and runs outside the daemon as a separate process.
+**Rule-based, with a ceiling.** The daemon uses heuristic extraction (regex patterns, tool usage analysis, outcome inference) for session summaries — zero API cost. For that job, "Edit x8, 5 files, committed" is more useful than a paragraph of prose. But rule-based has a ceiling: it handles structured signals (tool calls, file edits, commit messages) well; it misses discussion-only decisions, nuanced trade-offs, and anything that lives in natural language. That ceiling is why v0.4.1 added post-session Haiku extraction (~$0.001/session) — an LLM pass that catches what heuristics can't. In practice, the memories I actually search for mostly come from that post-session pass (on Sonnet since v0.9.0) or manual `recall_save`, not the rule-based layer. The daemon itself never calls an LLM; the LLM pass is optional and runs outside the daemon as a separate process.
 
 **FTS5, not vector search.** Semantic search sounds better on paper, but for conversation logs — specific tools, file paths, error messages — keyword matching wins. FTS5 queries run in <10ms locally. No embedding model, no Chroma, no Docker container. At hundreds of sessions (not millions of documents), Karpathy's own analysis confirms: "plain index + keyword search is already sufficient under 500 sources."
 
 **HTTP + MCP dual interface.** MCP tools are the most stable way to inject context into Claude (pull-based, Claude decides when to fetch). SessionStart hooks (push-based, automatic) are also stable. ccRecall runs both: HTTP for hooks, MCP for on-demand queries. Same SQLite backend, two access patterns.
 
-**Read-only, unconditionally.** ccRecall never modifies `~/.claude/`, never writes to session files, never injects itself into Claude Code's config. This isn't politeness — it's a trust boundary. If a background service can write to your config, one bug could corrupt your sessions. The user explicitly configures hooks and MCP. ccRecall doesn't install itself.
+**Read-only, unless you run the installer.** The daemon, the hooks and the MCP server never modify `~/.claude/` and never write to session files. This isn't politeness — it's a trust boundary. If a background service can write to your config, one bug could corrupt your sessions. The only code that writes there is `ccmem install-hooks` and `ccmem uninstall-hooks`: they edit the hook entries in `~/.claude/settings.json`, save a timestamped backup of the existing file next to it first, and only run when you type them. ccRecall doesn't install itself.
 
 **The excluded stack.** No Docker — deployment friction for what should be a `pnpm dev` experience. No Electron — ccRecall has no UI (that's ccRewind's job). No vector database — solves a problem we don't have at this scale. These are deliberate exclusions, not missing features.
 

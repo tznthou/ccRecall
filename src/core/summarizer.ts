@@ -398,11 +398,11 @@ export function summarizeSession(
   const fileEvents = extractFileEvents(messages)
   const sessionFiles = aggregateFileEvents(fileEvents)
 
-  // ── filesTouched（向後相容，逗號分隔） ──
+  // ── filesTouched（逗號分隔；存進 sessions.files_touched，也用來抽 topic） ──
   const uniqueFiles = [...new Set(fileEvents.map(e => e.filePath))]
   const filesTouched = uniqueFiles.slice(0, MAX_FILES).join(',')
 
-  // ── toolsUsed（向後相容） ──
+  // ── toolsUsed（存進 sessions.tools_used） ──
   const toolCounts = new Map<string, number>()
   for (const msg of messages) {
     for (const name of msg.toolNames) {

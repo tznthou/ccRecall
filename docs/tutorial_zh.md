@@ -6,7 +6,7 @@
 
 你有個超聰明的朋友叫 Claude，寫程式、debug、重構都厲害，但他金魚腦——每次見完面下次就忘光。昨天一起解的 bug，明天變陌生人。架構花 20 分鐘講清楚，下週重開 session 要再講一次。
 
-ccRecall 就是幫 Claude 裝記憶的小幫手。它讀你跟 Claude Code 的對話記錄（`~/.claude/projects/` 裡的 JSONL 檔），偷偷畫重點存進 SQLite，Claude 下次開工前自動遞張小紙條：「上次你們決定用 A 方案、解了 B 問題。」整件事零 API 成本，本地跑完。
+ccRecall 就是幫 Claude 裝記憶的小幫手。它讀你跟 Claude Code 的對話記錄（`~/.claude/projects/` 裡的 JSONL 檔），偷偷畫重點存進 SQLite，Claude 下次開工前自動遞張小紙條：「上次你們決定用 A 方案、解了 B 問題。」服務本體在本機跑，零 API 成本；選用的記憶萃取則會用到 Claude。
 
 想看更詳細的運作原理，結尾有「想深入？」一節。
 
@@ -34,10 +34,11 @@ ccRecall 就是幫 Claude 裝記憶的小幫手。它讀你跟 Claude Code 的�
 npm install -g @tznthou/ccrecall
 ```
 
-裝完你會拿到兩個 CLI 命令：
+裝完你會拿到三個 CLI 命令：
 
 - `ccmem`：跑 daemon（服務本體）
 - `ccmem-mcp`：給 Claude Code 呼叫的 MCP server
+- `ccmem-backfill`：替漏抽的舊 session 補跑記憶抽取
 
 > 為什麼 CLI 叫 `ccmem`？因為 npm 上 `ccrecall` 已經被 [spences10/ccrecall](https://github.com/spences10/ccrecall)（不同的 analytics 工具）用掉了。專案名還是 ccRecall，只有 bin 名字避開衝突。
 
@@ -82,9 +83,10 @@ claude mcp add ccrecall --scope user -- ccmem-mcp
    檔案系統偶爾會漏事件（macOS sleep/wake、外接硬碟插拔等），所以每 10 分鐘再全掃一次當保險。漏掉的 JSONL 這邊會接住。
 
 4. **Hooks（Claude Code 生命週期鉤子）**
-   下一節會教你設 hook。設好之後 Claude Code 會在兩個時機自動叫 ccRecall：
+   下一節會教你設 hook。設好之後 Claude Code 會在三個時機自動叫 ccRecall：
    - **SessionStart**：開新 session 前，把相關記憶注入 context（Claude 不用自己決定要不要查）
-   - **SessionEnd**：hook 確認剛結束的 session 已被索引（daemon 還沒看到 JSONL 時觸發 rescue reindex）。記憶的**寫入**另有管道：可選的 post-session extraction wrapper 用 Sonnet 把 session 蒸餾成 keyed 記憶，manual `recall_save` 隨時可用
+   - **UserPromptSubmit**：你每送出一則 prompt，就注入跟它相關的記憶，單場最多 8 條
+   - **SessionEnd**：hook 確認剛結束的 session 已被索引（daemon 還沒看到 JSONL 時觸發 rescue reindex）。記憶的**寫入**另有管道：可選的 post-session extraction wrapper 用 Sonnet 把 session 蒸餾成 keyed 記憶（在 Orca chat 裡，這個 hook 會自己啟動萃取，預設開啟），manual `recall_save` 隨時可用
 
 一句話：**裝完 + 配好 hook，之後就不用管，它自己累積。**
 
@@ -92,7 +94,7 @@ claude mcp add ccrecall --scope user -- ccmem-mcp
 
 ## 設 Hooks（一行搞定）
 
-Step 3 的 MCP 是「Claude 想查才去查」。Hook 則是「每次 session 開頭/結尾自動跑」，是自動累積記憶的關鍵。
+Step 3 的 MCP 是「Claude 想查才去查」。Hook 則是「session 開頭、每則 prompt、session 結尾自動跑」，是自動累積記憶的關鍵。
 
 ```bash
 ccmem install-hooks
@@ -101,7 +103,7 @@ ccmem install-hooks
 這會：
 1. 找到 `~/.claude/settings.json`（不存在就建一個 `{}`）
 2. 備份原檔到 `settings.json.bak-<timestamp>`
-3. 合併（非覆蓋）`SessionStart` 和 `SessionEnd` 兩個 hook 的註冊
+3. 合併（非覆蓋）`SessionStart`、`SessionEnd`、`UserPromptSubmit` 三個 hook 的註冊
 4. 你原本寫過的其他 hook 完全不動
 
 **裝完要重開 Claude Code session**——hook 設定不會 hot-reload。
@@ -122,14 +124,14 @@ tail -f ~/Library/Logs/ccrecall/ccrecall.out.log
 curl "http://127.0.0.1:7749/session/last?cwd=$PWD" | jq
 ```
 
-光靠 hook 觸發 `memories` 表的數字不會動——記憶由 post-session extraction
+除了 Orca chat，光靠 hook 觸發 `memories` 表的數字不會動——記憶由 post-session extraction
 wrapper 或 manual `recall_save` 寫入。
 
 ---
 
 ## 啟用自動記憶萃取（可選）
 
-前面三步加 hooks 讓你有記憶**注入**和手動 `recall_save`。要讓記憶**自動累積**——每次 session 結束後由 Sonnet 蒸餾出 keyed 記憶——把 extraction wrapper 加進你的 shell：
+前面三步加 hooks 讓你有記憶**注入**和手動 `recall_save`。要讓記憶**自動累積**——每次 session 結束後由 Sonnet 蒸餾出 keyed 記憶——把 extraction wrapper 加進你的 shell。（Orca chat 不需要這步：裝了 hooks 之後，chat 結束就會自動萃取；要關掉就設 `CCRECALL_HOOK_EXTRACT=off`。）
 
 ```bash
 # 加到 ~/.zshrc 或 ~/.bashrc（pnpm/yarn 路徑自行調整）
@@ -165,7 +167,9 @@ alias ccdm='ccrecall-extract'
 
 **萃取的花費：** 每次萃取都是一場簡短的 Sonnet session。用 Claude 訂閱方案的話，跟其他 session 一樣算進方案用量；用 `ANTHROPIC_API_KEY` 則會實際計費，每次另有 `CCRECALL_EXTRACT_MAX_BUDGET_USD` 這道費用上限（預設 `0.50` 美元）。我們量到的每次花費是 `high` 0.21–0.39 美元、`max` 0.64–0.97 美元，所以選 `max` 之前請先調高上限。
 
-**不裝這步的話**，記憶只在你 session 中手動呼叫 `recall_save` 時才會增長。Extraction wrapper 是讓記憶層自動成長的關鍵。
+**會送出什麼：** 對話文字會經由 Claude Code 送給 Claude，不會先遮蔽敏感內容；工具呼叫、工具結果和 thinking 不會送。完整清單見 [SECURITY.md](../SECURITY.md#threat-model)。
+
+**不裝這步的話**，終端機的 session 只有在你手動呼叫 `recall_save` 時才會增加記憶。在終端機裡，extraction wrapper 是讓記憶層自動成長的關鍵。
 
 ---
 
@@ -217,7 +221,7 @@ ccRecall 在背景把這段記憶以 `~400 tokens` 的小紙條塞進 Claude 的
 
 ### 情境二：主動存「這個是重要決策」
 
-不是所有決策都會自動被 harvest。遇到關鍵 trade-off 想讓下次一定記得：
+不是所有決策都會自動存下來。遇到關鍵 trade-off 想讓下次一定記得：
 
 ```
 你：記住我們決定走 Trusted Publishing 而非 NPM_TOKEN——理由是 OIDC 零 token 維護
@@ -297,10 +301,10 @@ A: 確認 `claude mcp list` 有 `ccrecall`。若沒有重跑 `claude mcp add`。
 直接點名工具名稱基本上都會成功 call。
 
 **Q: 我的對話記錄會被上傳到雲端嗎？**
-A: 不會。ccRecall 完全本地跑，SQLite DB 在 `~/.ccrecall/`，零外呼。摘要引擎是規則式，不呼叫 LLM。
+A: 不會傳到我們的任何伺服器：SQLite DB 留在 `~/.ccrecall/`，daemon、hooks 和 MCP server 自己都不對外連線。但有一部分會經由 Claude Code 送給 Claude。session 用到的記憶，會成為那場對話的一部分。記憶萃取會執行 `claude -p`，送出已結束 session 的對話文字：Orca chat 裝了 hooks 就預設開啟（設 `CCRECALL_HOOK_EXTRACT=off` 可關），終端機則只有用 `ccrecall-extract` 或 `ccmem-backfill` 時才會跑。實際送出哪些內容，見 [SECURITY.md](../SECURITY.md#threat-model)。
 
 **Q: 會修改 `~/.claude/` 裡的檔案嗎？**
-A: 不會。ccRecall 嚴格唯讀 `~/.claude/`，只寫自己的 `~/.ccrecall/` 和 `~/Library/Logs/ccrecall/`。
+A: 只有你執行 `ccmem install-hooks` 或 `ccmem uninstall-hooks` 時會。這兩個指令改的是 `~/.claude/settings.json` 裡的 hook 條目，動手前會先在旁邊備份原檔。其他時候對 `~/.claude/` 一律唯讀：ccRecall 的資料放在 `~/.ccrecall/`，log 放在 `~/Library/Logs/ccrecall/`。
 
 ---
 
