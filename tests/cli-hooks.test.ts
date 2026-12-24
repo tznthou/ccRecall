@@ -331,3 +331,102 @@ describe('uninstallHooks integration', () => {
     expect(cmds.some(c => c.includes('session-start.mjs'))).toBe(false)
   })
 })
+
+describe('user hook blocks survive install and uninstall', () => {
+  const events = ['SessionStart', 'SessionEnd', 'UserPromptSubmit'] as const
+  type Event = typeof events[number]
+
+  const ours = (event: Event) => ({
+    type: 'command' as const,
+    command: buildHookCommand({
+      SessionStart: fakePaths.sessionStart,
+      SessionEnd: fakePaths.sessionEnd,
+      UserPromptSubmit: fakePaths.userPromptSubmit,
+    }[event], FAKE_NODE),
+  })
+  const stale = (event: Event) => ({
+    type: 'command' as const,
+    command: ours(event).command.replace(FAKE_HOOKS_DIR, '/old/ccrecall/hooks'),
+  })
+  // Fields ccRecall does not know about, on the block and on the entry.
+  const userBlock = (name: string) => ({
+    matcher: name,
+    futureField: { nested: [name] },
+    hooks: [{ type: 'command' as const, command: `/usr/local/bin/${name}.sh`, timeout: 5 }],
+  })
+  const forEveryEvent = (blocks: (event: Event) => unknown[]) =>
+    ({ hooks: Object.fromEntries(events.map(e => [e, blocks(e)])) }) as ClaudeSettings
+
+  it('install appends after user blocks and leaves them as they were', () => {
+    const pre = forEveryEvent(() => [userBlock('startup'), userBlock('resume')])
+    const { settings } = mergeHooks(pre, fakePaths, FAKE_NODE)
+    expect(settings).toEqual(forEveryEvent(e => [
+      userBlock('startup'), userBlock('resume'), { hooks: [ours(e)] },
+    ]))
+  })
+
+  it('reinstall changes nothing when every entry is current', () => {
+    const pre = forEveryEvent(e => [userBlock('startup'), { hooks: [ours(e)] }, userBlock('resume')])
+    const { settings, changed } = mergeHooks(pre, fakePaths, FAKE_NODE)
+    expect(changed).toBe(false)
+    expect(settings).toEqual(pre)
+  })
+
+  it('keeps user blocks under a current event when another event needs a write', () => {
+    const pre: ClaudeSettings = {
+      hooks: { SessionStart: [userBlock('startup'), { hooks: [ours('SessionStart')] }] },
+    }
+    const { settings, changed } = mergeHooks(pre, fakePaths, FAKE_NODE)
+    expect(changed).toBe(true)
+    expect(settings.hooks!.SessionStart).toEqual(pre.hooks!.SessionStart)
+  })
+
+  it('upgrade rewrites only the command of the stale ccRecall entry', () => {
+    const withEntry = (entry: (e: Event) => { type: 'command', command: string }) => forEveryEvent(e => [
+      userBlock('startup'),
+      { matcher: 'clear', hooks: [{ ...entry(e), timeout: 30 }] },
+      userBlock('resume'),
+    ])
+    const { settings, actions } = mergeHooks(withEntry(stale), fakePaths, FAKE_NODE)
+    expect(actions.every(a => a.action === 'rewritten')).toBe(true)
+    expect(settings).toEqual(withEntry(ours))
+  })
+
+  it('upgrade touches only the ccRecall entry in a mixed block', () => {
+    const mixed = (entry: (e: Event) => { type: 'command', command: string }) => forEveryEvent(e => {
+      const user = userBlock('startup')
+      return [{ ...user, hooks: [...user.hooks, entry(e), ...userBlock('after').hooks] }]
+    })
+    expect(mergeHooks(mixed(stale), fakePaths, FAKE_NODE).settings).toEqual(mixed(ours))
+  })
+
+  it('uninstall removes the ccRecall block and leaves user blocks as they were', () => {
+    const pre = forEveryEvent(e => [userBlock('startup'), { hooks: [ours(e)] }, userBlock('resume')])
+    const { settings } = removeHooks(pre, fakePaths, FAKE_NODE)
+    expect(settings).toEqual(forEveryEvent(() => [userBlock('startup'), userBlock('resume')]))
+  })
+
+  it('uninstall removes only the ccRecall entry from a mixed block', () => {
+    const pre = forEveryEvent(e => {
+      const user = userBlock('startup')
+      return [{ ...user, hooks: [ours(e), ...user.hooks] }, userBlock('resume')]
+    })
+    const { settings } = removeHooks(pre, fakePaths, FAKE_NODE)
+    expect(settings).toEqual(forEveryEvent(() => [userBlock('startup'), userBlock('resume')]))
+  })
+
+  it('install then uninstall restores the file byte for byte', async () => {
+    const p = path.join(tmpHome, '.claude', 'settings.json')
+    const original = JSON.stringify({
+      theme: 'dark',
+      ...forEveryEvent(() => [userBlock('startup'), userBlock('resume')]),
+      model: 'opus',
+    }, null, 2) + '\n'
+    await writeFile(p, original, 'utf8')
+    const opts = { home: tmpHome, overrides: { hooksDir: FAKE_HOOKS_DIR }, nodeBin: FAKE_NODE }
+    await installHooks(opts)
+    expect(await readFile(p, 'utf8')).toContain(ours('SessionStart').command)
+    await uninstallHooks(opts)
+    expect(await readFile(p, 'utf8')).toBe(original)
+  })
+})

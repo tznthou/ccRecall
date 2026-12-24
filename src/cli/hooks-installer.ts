@@ -46,10 +46,14 @@ function scriptPathFor(event: HookEvent, paths: HookPaths): string {
 export interface HookCommand {
   type: 'command'
   command: string
+  [key: string]: unknown
 }
 
+/** Users set fields we don't manage (`matcher`, `timeout`, whatever Claude Code
+ *  adds next). Copy blocks and entries whole; never rebuild them field by field. */
 export interface HookBlock {
   hooks: HookCommand[]
+  [key: string]: unknown
 }
 
 export interface ClaudeSettings {
@@ -211,7 +215,7 @@ export function mergeHooks(settings: ClaudeSettings, paths: HookPaths, nodeBin?:
     const expectedCommand = buildHookCommand(scriptPath, nodeBin)
     const filename = HOOK_FILENAMES[event]
 
-    const existingBlocks = (next.hooks![event] ?? []).map((b) => ({ hooks: [...b.hooks] }))
+    const existingBlocks = (next.hooks![event] ?? []).map((b) => ({ ...b, hooks: [...b.hooks] }))
 
     let eventAction: 'added' | 'rewritten' | 'unchanged' | null = null
     for (const block of existingBlocks) {
@@ -223,7 +227,7 @@ export function mergeHooks(settings: ClaudeSettings, paths: HookPaths, nodeBin?:
           break
         }
         if (commandPointsAtScript(entry.command, filename)) {
-          block.hooks[i] = { type: 'command', command: expectedCommand }
+          block.hooks[i] = { ...entry, command: expectedCommand }
           eventAction = 'rewritten'
           changed = true
           break
@@ -294,7 +298,7 @@ export function removeHooks(settings: ClaudeSettings, paths: HookPaths, nodeBin?
         return true
       })
       if (remainingHooks.length > 0) {
-        nextBlocks.push({ hooks: remainingHooks })
+        nextBlocks.push({ ...block, hooks: remainingHooks })
       } else if (remainingHooks.length !== block.hooks.length) {
         // emptied by removal — drop it
       } else {
