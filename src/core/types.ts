@@ -161,23 +161,9 @@ export interface FileHistoryEntry {
   startedAt: string | null
 }
 
-/** Subagent session */
-export interface SubagentSession {
-  id: string
-  parentSessionId: string
-  agentType: string | null
-  filePath: string
-  fileSize: number | null
-  fileMtime: string | null
-  messageCount: number
-  startedAt: string | null
-  endedAt: string | null
-  createdAt: string
-}
-
 /** 索引進度 */
 export interface IndexerStatus {
-  phase: 'scanning' | 'parsing' | 'indexing' | 'done'
+  phase: 'scanning' | 'indexing' | 'done'
   progress: number
   total: number
   current: number
@@ -246,17 +232,6 @@ export interface Topic {
 }
 
 // ── ccRecall 新增：API 回應型別 ──
-
-/** /memory/query 回應 */
-export interface MemoryQueryResult {
-  memories: Array<{
-    content: string
-    source: string
-    confidence: number
-    depth: KnowledgeDepth | null
-  }>
-  totalTokenEstimate: number
-}
 
 /** /health 回應 */
 export interface HealthResult {

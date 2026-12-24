@@ -41,25 +41,8 @@ let db: Database
 const SESSION_A = '11111111-1111-4111-8111-111111111111'
 const SESSION_B = '22222222-2222-4222-8222-222222222222'
 
-function msg(uuid: string | null, sequence: number): MessageInput {
-  return {
-    type: 'user',
-    uuid,
-    role: 'user',
-    contentText: `message ${sequence}`,
-    contentJson: null,
-    hasToolUse: false,
-    hasToolResult: false,
-    toolNames: [],
-    timestamp: '2026-09-11T00:00:00Z',
-    sequence,
-    rawJson: null,
-    inputTokens: null,
-    outputTokens: null,
-    cacheReadTokens: null,
-    cacheCreationTokens: null,
-    model: null,
-  }
+function msg(uuid: string | null): MessageInput {
+  return { uuid, inputTokens: null, outputTokens: null }
 }
 
 function indexSession(sessionId: string, uuids: Array<string | null>): void {
@@ -74,7 +57,7 @@ function indexSession(sessionId: string, uuids: Array<string | null>): void {
     fileMtime: '2026-09-11T00:00:00Z',
     startedAt: '2026-09-11T00:00:00Z',
     endedAt: '2026-09-11T01:00:00Z',
-    messages: uuids.map((u, i) => msg(u, i)),
+    messages: uuids.map(u => msg(u)),
   }
   db.indexSession(params)
 }
