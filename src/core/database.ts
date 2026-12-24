@@ -153,7 +153,8 @@ interface MemoryRow {
   created_at: string
 }
 
-/** Phase 4d compression candidate row — LEFT JOIN sessions for summary/intent. */
+/** Phase 4d compression candidate row — LEFT JOIN sessions only to tell whether
+ *  the owning session row still exists. */
 interface CompressionCandidateRow {
   id: number
   session_id: string | null
@@ -1127,12 +1128,14 @@ export class Database {
     }
   }
 
-  /** ⚠️ 測試專用：接受任意 SQL，禁止接到 IPC handler */
+  /** ⚠️ 直接執行任意 SQL，不做參數綁定：不可放進使用者、HTTP 或 MCP 的輸入。
+   *  測試之外，cli/cleanup.ts 與 scripts/backfill-memory-topics.ts 也在用。 */
   rawAll<T>(sql: string): T[] {
     return this.db.prepare(sql).all() as T[]
   }
 
-  /** ⚠️ 測試專用：執行 DDL/DML，禁止接到 IPC handler */
+  /** ⚠️ 直接執行 DDL/DML，不做參數綁定：不可放進使用者、HTTP 或 MCP 的輸入。
+   *  測試之外，cli/cleanup.ts 也在用。 */
   rawExec(sql: string): void {
     this.db.exec(sql)
   }
@@ -2236,8 +2239,11 @@ export class Database {
 
   /** SessionStart-tier retrieval that does NOT depend on memory content
    *  containing the project name (closes the keyword echo chamber: GitHub
-   *  finding 2026-05-13, see memory #119). Three-tier selection:
+   *  finding 2026-05-13, see memory #119). Four-tier selection:
    *
+   *  0. Cross-project — up to 3 memories with confidence >= 0.8 that share
+   *     knowledge_map topics with this project, excluding type='query'.
+   *     Global memories are eligible too.
    *  1. Cold project-scoped (access_count=0 OR last_accessed IS NULL),
    *     excluding type='query' legacy noise — surfaces atomic knowledge
    *     that has never been injected before.
@@ -2713,11 +2719,12 @@ export class Database {
     return { scanned: rows.length, changed, topicsBefore, topicsAfter: countTopics() }
   }
 
-  /** Full rebuild of knowledge_map for a project. Uses LEFT JOIN for the
-      memory_topics branch so session-less memories (e.g. recall_save) are included
-      — their project_id comes from the denormalized column on memories. */
   /** Rebuild query for one project's knowledge_map; both `?` bind the project id.
    *  Public so tests can EXPLAIN it.
+   *
+   *  The memory half LEFT JOINs sessions so session-less memories (e.g.
+   *  recall_save) are included — their project_id comes from the denormalized
+   *  column on memories.
    *
    *  The memory half's filter, COALESCE(s.project_id, m.project_id), can't use an
    *  index, so it must run over the small table: walk memories, then look topics up

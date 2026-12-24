@@ -12,9 +12,15 @@ assumes:
   introspection endpoints require a loopback `Origin` header. No authentication
   beyond loopback gating — the assumption is that if something non-local can
   reach `127.0.0.1:7749`, the host is already compromised.
-- **Filesystem**: ccRecall is **strictly read-only** against `~/.claude/`. It
-  writes only to its own SQLite DB (`~/.ccrecall/ccrecall.db` by default) and
-  the LaunchAgent plist under `~/Library/LaunchAgents/` (macOS).
+- **Filesystem**: ccRecall is **read-only** against `~/.claude/`, with one
+  exception that you trigger yourself: `ccmem install-hooks` and
+  `ccmem uninstall-hooks` edit the hook entries in `~/.claude/settings.json`
+  and leave a timestamped backup of the existing file next to it. The daemon,
+  the hooks and the MCP server never write there. By default, ccRecall's own
+  data (database, telemetry logs, integrity alerts) goes to `~/.ccrecall/`. On
+  macOS, `ccmem install-daemon` also writes a LaunchAgent plist under
+  `~/Library/LaunchAgents/` and sends the daemon's logs to
+  `~/Library/Logs/ccrecall/`.
 - **External network**: none. ccRecall does not phone home, fetch updates, or
   make any outbound request at runtime.
 - **Dependencies**: `better-sqlite3`, `chokidar`, `@modelcontextprotocol/sdk`,

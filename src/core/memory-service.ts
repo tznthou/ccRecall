@@ -8,9 +8,9 @@ import { scrubErrorMessage } from './log-safe.js'
  * (touch / delete / update-content). Centralises policy so HTTP routes, MCP
  * tools, hooks and background maintenance all share the same semantics.
  *
- * Deliberately narrow for now. Compression scheduling, decay tuning and lint
- * orchestration land in Phase 4c–4e and will be added here rather than in the
- * callers.
+ * Deliberately narrow: it only carries out the writes. Which memories to compress
+ * or delete is decided in compression.ts, and when is decided in
+ * maintenance-coordinator.ts.
  */
 export class MemoryService {
   constructor(private readonly db: Database) {}

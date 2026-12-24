@@ -19,7 +19,7 @@ Claude Code 的本地記憶服務——索引你的對話歷史，按需召回�
 2. **SQLite 就是 API。** 一個 `.db` 檔案。`sqlite3` 隨時可查。你的記憶從不是黑箱。
 3. **FTS5，不用向量。** 程式碼對話搜的是檔案路徑、錯誤訊息、工具名稱——關鍵詞就夠了。幾百個 session 的規模，embedding 解決的是不存在的問題。
 4. **LLM 蒸餾，人類策展。** Sonnet 在 session 結束後自動萃取（訂閱方案吃方案用量，API key 實測每次 0.21–0.39 美元）。auto memory 存你親手命名的決策。ccRecall 存沒人會手寫的長尾。
-5. **對 `~/.claude/` 唯讀。** 讀 JSONL 記錄，從不寫入 Claude Code 的狀態。最壞情況：搜尋結果不好。永遠不會：搞壞你的設定。
+5. **對 `~/.claude/` 唯讀。** 讀 JSONL 記錄，從不寫入 Claude Code 的狀態。最壞情況：搜尋結果不好。永遠不會：搞壞你的設定。唯一的例外是你自己執行的指令：`ccmem install-hooks`／`uninstall-hooks` 會改 `settings.json` 裡的 hook 條目。
 
 ---
 
@@ -71,7 +71,7 @@ n = 1。這些數字說明系統有在跑、有在累積資料——不代表每
 | **Watch mode** | 基於 chokidar 的 JSONL watcher 在 2 秒內偵測新 session；每 10 分鐘 full-resync 補救 FS 事件漏接 |
 | **Rescue reindex** | `/session/end` 和 `/session/last` 都會在 miss 時重 index 再試一次，`/session/last` 另有 `notBefore` staleness gate——hook、wrapper、daemon 三方不會有 fresh-session race |
 | **macOS 自動啟動** | `ccmem install-daemon` 安裝 LaunchAgent，重開機自動復原服務 |
-| **純唯讀** | 絕不修改 `~/.claude/`——只讀取 JSONL 記錄 |
+| **唯讀** | 只讀取 JSONL 記錄。除非你執行 `ccmem install-hooks` 或 `uninstall-hooks`（會改 `settings.json`），否則絕不修改 `~/.claude/` |
 
 ---
 
@@ -123,7 +123,7 @@ sequenceDiagram
     Note over CC,R: Session 開始
     CC->>H: SessionStart
     H->>R: GET /memory/startup
-    R-->>H: 三層記憶挑選（< 400 tokens）
+    R-->>H: 四層記憶挑選（≤ 400 tokens）
     H-->>CC: 注入 context
     end
 
@@ -161,7 +161,7 @@ sequenceDiagram
 | FTS5 | 全文搜尋 | SQLite 內建、trigram tokenizer，短 token / 中英混合查詢透過 LIKE fallback 補齊 |
 | 原生 `http` | HTTP 伺服器 | 不用 Express——最小表面積、僅 localhost |
 | chokidar | 檔案系統 watcher | 跨平台 JSONL 變動偵測，2 秒 debounce + single-flight |
-| vitest | 測試 | 858 個測試（54 檔案）、整合式風格 |
+| vitest | 測試 | 整合式風格 |
 | `@modelcontextprotocol/sdk` | MCP server | stdio transport，透過 WAL 共用 SQLite |
 
 ---
@@ -211,8 +211,8 @@ curl "http://127.0.0.1:7749/memory/query?q=authentication&limit=5"
 | 端點 | 方法 | 說明 | Caller |
 |------|------|------|--------|
 | `/health` | GET | 服務健康 + DB 統計 + integrity 檢查狀態 | CLI、extraction wrapper |
-| `/memory/startup?project=...` | GET | SessionStart 級檢索：cold + recent-confidence + FTS fallback，帶 token 預算 | SessionStart hook |
-| `/memory/query?q=...&limit=...&project=...` | GET | FTS5 跨記憶搜尋，可選 project 過濾 | SessionStart hook（keyword 層） |
+| `/memory/startup?project=...` | GET | SessionStart 級檢索：跨專案 + cold + recent-confidence + FTS fallback，帶 token 預算 | SessionStart hook |
+| `/memory/query?q=...&limit=...&project=...` | GET | FTS5 跨記憶搜尋，可選 project 過濾 | SessionStart hook（只有設 `CCRECALL_SESSION_START_STRATEGY=legacy` 時） |
 | `/memory/prompt?project=...&q=...` | GET | 對話中檢索：用當前 prompt 的 topic 查詢，含 per-session 去重與上限 | UserPromptSubmit hook |
 | `/session/end` | POST | 確認剛結束的 session 已被索引（miss 時 rescue reindex） | SessionEnd hook |
 | `/session/last?cwd=...` | GET | 回傳專案路徑的最新 session metadata（`notBefore` staleness gate） | Extraction wrapper |
@@ -251,10 +251,11 @@ SessionStart / UserPromptSubmit / SessionEnd hook 安裝見 [hooks/README.md](ho
 
 ## CLI 指令
 
-`@tznthou/ccrecall` 提供兩個 binary：
+`@tznthou/ccrecall` 提供三個 binary：
 
 - **`ccmem`** — daemon 啟動 + 管理指令
 - **`ccmem-mcp`** — MCP server（透過 `claude mcp add` 註冊到 Claude Code）
+- **`ccmem-backfill`** — 替漏抽的舊 session 補跑抽取（`ccmem-backfill <sessionId>`）
 
 Daemon 與 hook 生命週期（macOS）：
 
@@ -263,7 +264,7 @@ Daemon 與 hook 生命週期（macOS）：
 | `ccmem` | 前景跑 daemon |
 | `ccmem install-daemon` | 註冊 LaunchAgent（開機自動啟動） |
 | `ccmem uninstall-daemon` | 停掉並移除 LaunchAgent |
-| `ccmem install-hooks` | 把 SessionStart / SessionEnd 條目合併進 `~/.claude/settings.json` |
+| `ccmem install-hooks` | 把 SessionStart / SessionEnd / UserPromptSubmit 條目合併進 `~/.claude/settings.json` |
 | `ccmem uninstall-hooks` | 移除 ccRecall 自己的 hook 條目（其他 hook 不動） |
 | `ccmem cleanup --orphans` | 列出（加 `--yes` 則刪除）session 已消失的 orphan 記憶 |
 
@@ -282,7 +283,7 @@ ccRecall 和 Claude Code 內建的 auto memory（`~/.claude/projects/*/memory/`�
 | **訊號密度** | 高——值得被命名的決策和偏好 | 長尾——hook 能抓到的都留著 |
 | **適用情境** | 「記住 X」「以後都 Y」——重要偏好、明確決策 | 「上次那個怎麼修的？」——跨多個 session 的回憶 |
 
-**寫入預設：存 auto memory，ccRecall 讓 hook 自己抓就好。** 不要 auto memory 寫完一份、又呼叫 `recall_save` 複寫一次——雙寫只會製造噪音。
+**寫入預設：存 auto memory，ccRecall 交給 session 結束後的抽取去補。** 不要 auto memory 寫完一份、又呼叫 `recall_save` 複寫一次——雙寫只會製造噪音。
 
 **查詢預設：MEMORY.md 已經在 context 裡，先看 index 有沒有。** auto memory 沒答案，才 fallback 到 `recall_query` / `recall_context`。
 
@@ -366,8 +367,16 @@ ccRecall/
 │   │   ├── indexer.ts                # 索引 pipeline 調度
 │   │   ├── memory-service.ts         # 記憶生命週期(touch / delete / update)
 │   │   ├── compression.ts            # L0→L1→L2→delete 狀態機
+│   │   ├── compression-thresholds.ts # 記憶何時壓縮、何時刪除的門檻
 │   │   ├── maintenance-coordinator.ts # 背景壓縮 tick
+│   │   ├── integrity-monitor.ts      # 定期跑 PRAGMA integrity_check
 │   │   ├── watcher.ts                # chokidar JSONL watcher(Phase 4e)
+│   │   ├── token-budget.ts           # 注入記憶的 token 預算
+│   │   ├── recall-telemetry.ts       # 查詢 telemetry log
+│   │   ├── recall-hit-rate-report.ts # 分析這份 log 的命中率
+│   │   ├── project-id.ts             # cwd → Claude Code 的專案資料夾名稱
+│   │   ├── secure-dir.ts             # 讓 ~/.ccrecall 只有本人能讀寫
+│   │   ├── version.ts                # 讀取套件版本
 │   │   └── log-safe.ts               # scrubErrorMessage — log-injection 防護
 │   ├── api/
 │   │   ├── server.ts                 # HTTP 伺服器
@@ -376,17 +385,23 @@ ccRecall/
 │   │   ├── server.ts                 # MCP stdio server 入口(含 shebang)
 │   │   └── tools.ts                  # recall_query + recall_context + recall_save
 │   ├── cli/
-│   │   └── daemon.ts                 # install-daemon / uninstall-daemon(macOS)
+│   │   ├── daemon.ts                 # install-daemon / uninstall-daemon(macOS)
+│   │   ├── hooks-installer.ts        # install-hooks / uninstall-hooks
+│   │   └── cleanup.ts                # cleanup --orphans
 │   └── index.ts                      # HTTP 入口 + 子指令分派
 ├── hooks/
 │   ├── session-start.mjs             # SessionStart 注入記憶(stdout)
+│   ├── user-prompt-submit.mjs        # 每則 prompt 注入相關記憶(stdout)
 │   ├── session-end.mjs               # SessionEnd 呼叫 /session/end
+│   ├── lib/                          # hooks 共用的小工具
 │   └── README.md                     # Hook 安裝指南
+├── scripts/                          # session 結束後的抽取、補抽、報表
+├── evaluation/                       # 有記憶答得比較好嗎？(pnpm eval:demo)
 ├── docs/
 │   ├── tutorial_zh.md                # 使用者教學（安裝 → MCP → 日常使用）
 │   ├── architecture_zh.md            # Daemon 設計取捨（給 contributor 看）
 │   └── launchd.md                    # macOS LaunchAgent 安裝/troubleshoot
-├── tests/                            # 858 個測試橫跨 54 檔案（parser、scanner、
+├── tests/                            # 測試（parser、scanner、
 │   │                                 # summarizer、database、indexer、e2e、MCP、
 │   │                                 # memories、hooks、watcher、CLI、migrations、
 │   │                                 # FTS5 CJK edge cases、integrity monitor 等）
@@ -423,7 +438,7 @@ Anthropic Claude Code 團隊的 Thariq 在 2026 年 4 月[發表了 context 管�
 
 **HTTP + MCP 雙介面。** MCP tools 是注入 context 到 Claude 最穩定的方式（pull-based，Claude 決定何時取）。SessionStart hooks（push-based，自動注入）也穩定。ccRecall 兩個都跑：HTTP 給 hooks 用，MCP 給按需查詢。同一個 SQLite 後端，兩種存取模式。
 
-**唯讀，無條件。** ccRecall 絕不修改 `~/.claude/`、絕不寫入 session 檔案、絕不自動把自己注入 Claude Code 的設定。這不是禮貌——是信任邊界。如果一個背景服務能寫入你的設定，一個 bug 就可能毀掉你的 session。使用者自己決定設定 hooks 和 MCP。ccRecall 不會自己安裝自己。
+**唯讀，除非你自己執行安裝指令。** daemon、hooks 和 MCP server 絕不修改 `~/.claude/`，也絕不寫入 session 檔案。這不是禮貌——是信任邊界。如果一個背景服務能寫入你的設定，一個 bug 就可能毀掉你的 session。會寫進去的只有 `ccmem install-hooks` 和 `ccmem uninstall-hooks`：它們改的是 `~/.claude/settings.json` 裡的 hook 條目，動手前會先在旁邊替原檔留一份帶時間戳的備份，而且只有你親手執行時才會跑。ccRecall 不會自己安裝自己。
 
 **刻意排除的技術棧。** 不用 Docker——`pnpm dev` 就能跑的東西不需要部署摩擦。不用 Electron——ccRecall 沒有 UI（那是 ccRewind 的事）。不用向量資料庫——在我們的規模解決的是不存在的問題。這些是立場，不是缺失。
 

@@ -52,10 +52,10 @@ _ccrecall_secure_log() {
   # were worse: chmod turned a project directory 0755 into 0700, and refusing
   # dropped every row forever on a `umask 002` machine, silently.
   #
-  # Existing installs therefore keep whatever mode they have. ~/.ccrecall is
-  # also created on the TypeScript side without a mode (src/core/database.ts,
-  # src/core/integrity-monitor.ts; only recall-telemetry.ts passes 0o700), and
-  # whichever creator runs first wins. Fixing that belongs there, not here.
+  # An existing directory therefore keeps its mode here. ~/.ccrecall itself is
+  # repaired elsewhere: ensureCcrecallDir (src/core/secure-dir.ts and its copy
+  # in hooks/lib/secure-dir.mjs) creates directories 0700 and resets the mode of
+  # an existing one only when it is ~/.ccrecall or inside it.
   (umask 077; mkdir -p "$(dirname "$f")") 2>/dev/null || return 1
   # Reject a symlink. This narrows the window rather than closing it: the test
   # here, the chmod below and the append that follows are separate pathname

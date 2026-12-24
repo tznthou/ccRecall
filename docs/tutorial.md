@@ -34,10 +34,11 @@ You don't need to know SQLite, FTS5, or MCP internals — they'll come up as nee
 npm install -g @tznthou/ccrecall
 ```
 
-You'll get two CLI commands:
+You'll get three CLI commands:
 
 - `ccmem` — runs the daemon (the core service)
 - `ccmem-mcp` — the MCP server Claude Code calls
+- `ccmem-backfill` — runs memory extraction for past sessions that were missed
 
 > Why is the CLI named `ccmem`? Because `ccrecall` on npm is already taken by [spences10/ccrecall](https://github.com/spences10/ccrecall), an unrelated analytics-focused tool. The project is still called ccRecall; only the binary name sidesteps the conflict.
 
@@ -82,8 +83,9 @@ After the three setup steps you might reasonably wonder: does it just keep runni
    Filesystem events occasionally drop — sleep/wake, external disks, edge cases — so every ten minutes the daemon does a full rescan as a safety net. Anything the watcher missed lands here.
 
 4. **Hooks**
-   The next section walks you through wiring these up. Once configured, Claude Code calls ccRecall at two moments automatically:
+   The next section walks you through wiring these up. Once configured, Claude Code calls ccRecall at three moments automatically:
    - **SessionStart**: relevant memories are injected into Claude's context *before* your first prompt — you never have to ask it to "look something up"
+   - **UserPromptSubmit**: memories related to the prompt you just sent are injected, at most 8 per session
    - **SessionEnd**: the hook confirms the just-finished session is indexed (triggering a rescue reindex if the daemon hasn't seen the JSONL yet). Memory *writing* happens separately: the optional post-session extraction wrapper distills the session via Sonnet into keyed memories, and manual `recall_save` works any time.
 
 The takeaway: **install + hooks = set and forget**. ccRecall accumulates on its own.
@@ -92,7 +94,7 @@ The takeaway: **install + hooks = set and forget**. ccRecall accumulates on its 
 
 ## Wiring Hooks (One Line)
 
-Step 3 covered MCP — that's Claude pulling memories on demand. Hooks are the other half: they fire automatically at session boundaries, and they're what makes the memory layer accumulate without you thinking about it.
+Step 3 covered MCP — that's Claude pulling memories on demand. Hooks are the other half: they fire automatically when a session starts, on every prompt, and when it ends, and they're what makes the memory layer accumulate without you thinking about it.
 
 ```bash
 ccmem install-hooks
@@ -101,7 +103,7 @@ ccmem install-hooks
 This command:
 1. Locates `~/.claude/settings.json` (creates an empty `{}` if missing)
 2. Backs up the original to `settings.json.bak-<timestamp>`
-3. Merges (not overwrites) SessionStart + SessionEnd registrations into the `hooks` object
+3. Merges (not overwrites) SessionStart, SessionEnd and UserPromptSubmit registrations into the `hooks` object
 4. Leaves any other hooks you already configured completely alone
 
 **Restart any running Claude Code sessions** after install — hook config doesn't hot-reload.
@@ -218,7 +220,7 @@ ccRecall silently injected that memory into Claude's context as a ~400-token not
 
 ### Scenario 2: Actively Saving "This Is Important"
 
-Not every decision gets auto-harvested. When you hit a key trade-off you want Claude to remember next time:
+Not every decision gets saved automatically. When you hit a key trade-off you want Claude to remember next time:
 
 ```
 You: Remember we chose Trusted Publishing over NPM_TOKEN — zero token
@@ -300,7 +302,7 @@ A: Check `claude mcp list` shows `ccrecall`. If not, re-run `claude mcp add`. Cl
 A: No. ccRecall runs fully locally; the SQLite DB lives at `~/.ccrecall/` and nothing leaves your machine. The summarizer is rule-based — no LLM calls.
 
 **Q: Does it modify `~/.claude/`?**
-A: No. ccRecall is strictly read-only against `~/.claude/`. It only writes to its own `~/.ccrecall/` and `~/Library/Logs/ccrecall/`.
+A: Only when you run `ccmem install-hooks` or `ccmem uninstall-hooks`. Those edit the hook entries in `~/.claude/settings.json` and back up the existing file next to it first. Everything else is read-only against `~/.claude/`: ccRecall keeps its data in `~/.ccrecall/` and its logs in `~/Library/Logs/ccrecall/`.
 
 ---
 
