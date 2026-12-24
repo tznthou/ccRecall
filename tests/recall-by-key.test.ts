@@ -89,27 +89,96 @@ describe('recall_query by exact key', () => {
     expect(text).toContain('maxTokens')
   })
 
-  // Compression overwrites content in place, so for an old memory "everything
-  // stored" is a clipped sentence. Unmarked, it reads as the whole memory.
-  it('marks a compressed memory, whose original text is gone', () => {
-    save('old-decision-key', `Do X. ${'evidence '.repeat(60)}THE-REASON`, 'proj-a')
+  const compressOnce = (): void => {
+    db.rawExec(`UPDATE memories SET created_at = datetime('now', '-40 days'), last_accessed = NULL, access_count = 0`)
+    expect(new CompressionPipeline(db, svc).runOnce().compressed).toBe(1)
+  }
+  const stored = (id: number) => db.rawAll<{
+    content: string; original_content: string | null; compression_level: number
+  }>(`SELECT content, original_content, compression_level FROM memories WHERE id = ${id}`)[0]
+
+  // Two statements: the first fires the v28 trigger, which captures the text.
+  const fakePreV28Compressed = (id: number, level: number): void => {
+    db.rawExec(`UPDATE memories SET compression_level = ${level} WHERE id = ${id}`)
+    db.rawExec(`UPDATE memories SET original_content = NULL WHERE id = ${id}`)
+  }
+
+  it('returns the original text of a compressed memory, at both levels', () => {
+    const original = `Do X. ${'evidence '.repeat(60)}THE-REASON`
+    const id = save('old-decision-key', original, 'proj-a')
     expect(ask('old-decision-key')).toContain('THE-REASON')
     expect(ask('old-decision-key')).not.toContain('compressed')
 
-    const pipeline = new CompressionPipeline(db, svc)
     for (const level of [1, 2]) {
-      db.rawExec(`UPDATE memories SET created_at = datetime('now', '-40 days'), last_accessed = NULL, access_count = 0`)
-      expect(pipeline.runOnce().compressed).toBe(1)
+      compressOnce()
+      // Without this the case would also pass if nothing had been compressed.
+      expect(stored(id).compression_level).toBe(level)
+      expect(stored(id).content).not.toContain('THE-REASON')
       const text = ask('old-decision-key')
-      expect(text, `level ${level}`).not.toContain('THE-REASON')
-      expect(text, `level ${level}`).toContain('compressed: original text no longer stored')
+      expect(text, `level ${level}`).toContain(original)
+      expect(text, `level ${level}`).not.toContain('compressed')
     }
+  })
+
+  // Rows compressed before v28 have no original. Unmarked, the clipped
+  // sentence that is left reads as the whole memory.
+  it('marks a compressed memory whose original text was never kept', () => {
+    const id = save('old-decision-key', 'Do X. evidence...', 'proj-a')
+    fakePreV28Compressed(id, 1)
+    const text = ask('old-decision-key')
+    expect(text).toContain('Do X. evidence...')
+    expect(text).toContain('compressed: original text no longer stored')
+  })
+
+  it('does not pass a stub off as the original when an old L1 row moves to L2', () => {
+    const id = save('old-decision-key', `Do X. ${'evidence '.repeat(16)}`, 'proj-a')
+    fakePreV28Compressed(id, 1)
+    compressOnce()
+    expect(stored(id).compression_level).toBe(2)
+    expect(stored(id).original_content).toBeNull()
+    expect(ask('old-decision-key')).toContain('compressed: original text no longer stored')
+  })
+
+  // The triggers clear original_content when a row returns to level 0. This is
+  // the reader's own guard, for a value that got there some other way.
+  it('ignores a stale original on an uncompressed row, and replaces it at the next compression', () => {
+    const current = `New text. ${'evidence '.repeat(60)}NEW-REASON`
+    const id = save('old-decision-key', current, 'proj-a')
+    db.rawExec(`UPDATE memories SET original_content = 'STALE-TEXT' WHERE id = ${id}`)
+    expect(ask('old-decision-key')).toContain(current)
+    expect(ask('old-decision-key')).not.toContain('STALE-TEXT')
+
+    compressOnce()
+    expect(stored(id).original_content).toBe(current)
+    expect(ask('old-decision-key')).toContain(current)
+  })
+
+  it('returns a long original whole, and cuts it only when maxTokens is given', () => {
+    save('old-decision-key', LONG, 'proj-a')
+    compressOnce()
+    expect(ask('old-decision-key')).toContain(LONG)
+
+    const cut = ask('old-decision-key', { maxTokens: 200 })
+    // More than the 150-character stub, so the cut was made in the original.
+    expect(cut).toContain('記憶內容很長。'.repeat(20))
+    expect(cut).not.toContain('THE-CONCLUSION')
+    expect(cut).toContain('maxTokens')
+    expect(cut).not.toContain('compressed')
+  })
+
+  it('does not match keyword search on a word only the original has', () => {
+    save('old-decision-key', `Findable start. ${'evidence '.repeat(60)}zanzibar`, 'proj-a')
+    expect(ask('zanzibar')).toContain('Findable start')
+    compressOnce()
+    expect(ask('old-decision-key')).toContain('zanzibar')
+    expect(ask('zanzibar')).not.toContain('Findable start')
+    expect(ask('findable')).toContain('Findable start')
   })
 
   it('marks only the compressed one when several memories share a key', () => {
     const id = save('shared-key-name', 'clipped body...', 'proj-a')
     save('shared-key-name', 'intact body', 'proj-b')
-    db.rawExec(`UPDATE memories SET compression_level = 2 WHERE id = ${id}`)
+    fakePreV28Compressed(id, 2)
     const lines = ask('shared-key-name').split('\n')
     expect(lines.find(l => l.includes('clipped body'))).toContain('compressed')
     expect(lines.find(l => l.includes('intact body'))).not.toContain('compressed')

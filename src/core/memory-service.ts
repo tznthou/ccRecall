@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { Database } from './database.js'
+import type { Database, MemorySnapshot } from './database.js'
 import type { InjectionSource } from './types.js'
 import { scrubErrorMessage } from './log-safe.js'
 
@@ -34,16 +34,18 @@ export class MemoryService {
     }
   }
 
-  /** Delete a memory by id. Returns true if a row was deleted. */
-  delete(id: number): boolean {
-    return this.db.deleteMemory(id)
+  /** Delete a memory by id. Returns true if a row was deleted. With `expected`,
+   *  a row that changed since it was read is left alone. */
+  delete(id: number, expected?: MemorySnapshot): boolean {
+    return this.db.deleteMemory(id, expected)
   }
 
   /**
    * Rewrite memory.content and stamp compression metadata atomically. Used by
-   * the compression pipeline in Phase 4d.
+   * the compression pipeline in Phase 4d. With `expected`, a row that changed
+   * since it was read is left alone and the result is false.
    */
-  updateContent(id: number, content: string, level: number): boolean {
-    return this.db.updateMemoryContent(id, content, level, new Date().toISOString())
+  updateContent(id: number, content: string, level: number, expected?: MemorySnapshot): boolean {
+    return this.db.updateMemoryContent(id, content, level, new Date().toISOString(), expected)
   }
 }

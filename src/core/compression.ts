@@ -14,6 +14,10 @@ import { scrubErrorMessage } from './log-safe.js'
  * memories (summary_text describes the whole session, not one memory within
  * it) fall back to syntactic truncation.
  *
+ * Compression shortens `content`, which search and injection read. The text it
+ * replaces at L0 → L1 stays in `original_content`, served only by key lookup
+ * (Database.getMemoriesByKey). Auto-delete removes both.
+ *
  * Auto-delete at L2 applies only to session-backed memories (`session_id IS NOT NULL`)
  * — a user's manual memory is treated as an explicit intent and capped at L2.
  */
@@ -136,12 +140,13 @@ export class CompressionPipeline {
     stats.scanned = candidates.length
     for (const c of candidates) {
       try {
+        // An MCP server can save over a row after it was read here. Passing `c`
+        // makes the write a no-op then, so new text is never replaced by a stub
+        // of the old; the row is judged afresh on a later pass.
         const action = planTransition(c)
-        if (action.kind === 'compress') {
-          this.svc.updateContent(c.id, action.newContent, action.toLevel)
+        if (action.kind === 'compress' && this.svc.updateContent(c.id, action.newContent, action.toLevel, c)) {
           stats.compressed++
-        } else if (action.kind === 'delete') {
-          this.svc.delete(c.id)
+        } else if (action.kind === 'delete' && this.svc.delete(c.id, c)) {
           stats.deleted++
         } else {
           stats.skipped++

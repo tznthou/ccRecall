@@ -125,6 +125,32 @@ describe('saveMemory upsert guard', () => {
     expect(after.compression_level).toBe(1)
   })
 
+  const originalOf = (id: number) => db.rawAll<{ original_content: string | null }>(
+    `SELECT original_content FROM memories WHERE id = ${id}`,
+  )[0].original_content
+
+  it('a refused write keeps the original text of a compressed memory', () => {
+    const id = db.saveMemory(mem({
+      content: 'the full text', key: 'k', projectId: 'p', origin: 'explicit',
+    }))
+    db.updateMemoryContent(id, 'the...', 1, new Date().toISOString())
+
+    db.saveMemory(mem({
+      content: 'overwrite attempt', key: 'k', projectId: 'p', origin: 'agent-inferred',
+    }))
+    expect(originalOf(id)).toBe('the full text')
+  })
+
+  it('an accepted overwrite clears the original text of what it replaced', () => {
+    const id = db.saveMemory(mem({ content: 'the full text', key: 'k', projectId: 'p' }))
+    db.updateMemoryContent(id, 'the...', 1, new Date().toISOString())
+    expect(originalOf(id)).toBe('the full text')
+
+    db.saveMemory(mem({ content: 'v2', key: 'k', projectId: 'p' }))
+    expect(row(id).content).toBe('v2')
+    expect(originalOf(id)).toBeNull()
+  })
+
   it('explicit DOES overwrite an explicit memory (last writer wins, unchanged)', () => {
     const id = db.saveMemory(mem({
       content: 'v1', key: 'k', projectId: 'p', origin: 'explicit',

@@ -202,6 +202,15 @@ export interface CompressionCandidate {
   hasSiblingMemories: boolean
 }
 
+/** What a caller read from a row, to make a later write conditional on it.
+ *  The session counts too: a memory saved again with the same text under another
+ *  session must not receive the first session's summary. */
+export type MemorySnapshot = Pick<CompressionCandidate, 'content' | 'compressionLevel' | 'sessionId'>
+
+/** `IS`, not `=`: a manual memory has no session, and NULL = NULL is not true. */
+const STILL_AS_READ = 'AND content = ? AND compression_level = ? AND session_id IS ?'
+const snapshotParams = (s: MemorySnapshot) => [s.content, s.compressionLevel, s.sessionId]
+
 /** A memory found by key, with what the reader needs to judge it. */
 export type KeyedMemory = Memory & { projectId: string | null; compressed: boolean }
 
@@ -945,6 +954,41 @@ const migrations: Migration[] = [
       db.exec("UPDATE subagent_sessions SET file_mtime = NULL WHERE ended_at >= '2026-10-14'")
     },
   },
+  {
+    version: 28,
+    description: 'memories.original_content: keep the text compression overwrites',
+    up: (db) => {
+      const cols = db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>
+      if (!cols.some(c => c.name === 'original_content')) {
+        // No backfill. Rows already compressed have lost their text, and copying
+        // the stub here would present it as the original. NULL says it is gone.
+        db.exec('ALTER TABLE memories ADD COLUMN original_content TEXT')
+      }
+      // These two triggers are the only place that maintains original_content.
+      // They live in the database because daemons and MCP servers still running
+      // an older version write to this file too, and their code does not know
+      // the column: without this, an old daemon would discard the text, and an
+      // old upsert would leave the previous text behind to be served as the new.
+      //
+      // Leaving level 0 is the only moment content is still the original.
+      // L1 -> L2 matches neither trigger, so a stub is never stored as one.
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS memories_keep_original
+        AFTER UPDATE OF compression_level ON memories
+        WHEN OLD.compression_level = 0 AND NEW.compression_level > 0
+        BEGIN
+          UPDATE memories SET original_content = OLD.content WHERE id = NEW.id;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS memories_clear_original
+        AFTER UPDATE OF compression_level ON memories
+        WHEN NEW.compression_level = 0
+        BEGIN
+          UPDATE memories SET original_content = NULL WHERE id = NEW.id;
+        END;
+      `)
+    },
+  },
 ]
 
 export class Database {
@@ -1177,7 +1221,7 @@ export class Database {
 
     const hasBaseline = this.db.prepare('SELECT version FROM schema_version WHERE version = 0').get()
     if (!hasBaseline) {
-      this.db.prepare("INSERT INTO schema_version (version, description) VALUES (0, 'baseline')").run()
+      this.db.prepare("INSERT OR IGNORE INTO schema_version (version, description) VALUES (0, 'baseline')").run()
     }
 
     const current = (this.db.prepare(
@@ -1286,10 +1330,15 @@ export class Database {
     for (const m of migrations) {
       if (m.version <= current) continue
       const migrate = this.db.transaction(() => {
+        // Another process may have applied it while this one waited for the lock.
+        if (this.getSchemaVersion() >= m.version) return
         m.up(this.db)
         this.db.prepare('INSERT INTO schema_version (version, description) VALUES (?, ?)').run(m.version, m.description)
       })
-      migrate()
+      // IMMEDIATE for the reason given in saveMemory: most migrations read the
+      // schema before writing, and SQLite skips busy_timeout when a read
+      // transaction upgrades to a write.
+      migrate.immediate()
     }
     // Post-migration VACUUM is user-driven. Auto-VACUUM on a ~700 MB DB froze
     // daemon startup for minutes; users run `sqlite3 <db> 'VACUUM'` when ready.
@@ -2107,18 +2156,36 @@ export class Database {
    *  lookup would refuse handles this service handed out itself. A key is only
    *  unique per project, hence a list.
    *
-   *  `compressed` means the content is what the compression pipeline left: it
-   *  overwrites in place, so the original text is not recoverable from here. */
+   *  A compressed memory comes back with its original text when that was kept.
+   *  `compressed` means it was not (compressed before v28), so the content is
+   *  only the stub the pipeline left.
+   *
+   *  original_content counts only while compression_level > 0. The v28 triggers
+   *  clear it at level 0; checking here too means a leftover value could never
+   *  be served in place of the current content. */
   getMemoriesByKey(key: string, projectId: string, limit: number): KeyedMemory[] {
     const rows = this.db.prepare(`
-      SELECT id, session_id, message_id, content, type, confidence, key, created_at, project_id, compression_level
+      SELECT id, session_id, message_id, content, type, confidence, key, created_at, project_id,
+             compression_level, original_content
       FROM memories
       WHERE key = ?
       ORDER BY CASE WHEN project_id = ? THEN 0 WHEN project_id IS NULL THEN 1 ELSE 2 END,
                created_at DESC, id DESC
       LIMIT ?
-    `).all(key, projectId, limit) as Array<MemoryRow & { project_id: string | null; compression_level: number }>
-    return rows.map(r => ({ ...mapMemoryRow(r), projectId: r.project_id, compressed: r.compression_level > 0 }))
+    `).all(key, projectId, limit) as Array<MemoryRow & {
+      project_id: string | null
+      compression_level: number
+      original_content: string | null
+    }>
+    return rows.map(r => {
+      const original = r.compression_level > 0 ? r.original_content : null
+      return {
+        ...mapMemoryRow(r),
+        content: original ?? r.content,
+        projectId: r.project_id,
+        compressed: r.compression_level > 0 && original === null,
+      }
+    })
   }
 
   queryMemories(query: string, limit: number, projectId?: string | null): Memory[] {
@@ -2471,20 +2538,34 @@ export class Database {
     return { injectedIds, promptMemories }
   }
 
-  /** Phase 4b: Delete a memory by id. memories_ad trigger syncs memories_fts. */
-  deleteMemory(id: number): boolean {
-    const info = this.db.prepare('DELETE FROM memories WHERE id = ?').run(id)
+  /** Phase 4b: Delete a memory by id. memories_ad trigger syncs memories_fts.
+   *  With `expected`, only if the row still holds what the caller read. */
+  deleteMemory(id: number, expected?: MemorySnapshot): boolean {
+    const info = this.db.prepare(`
+      DELETE FROM memories
+      WHERE id = ? ${expected ? STILL_AS_READ : ''}
+    `).run(id, ...(expected ? snapshotParams(expected) : []))
     return info.changes > 0
   }
 
   /** Phase 4b: Update memory content and stamp compression metadata atomically.
-   *  memories_au trigger syncs memories_fts. Used by the compression pipeline. */
-  updateMemoryContent(id: number, content: string, level: number, compressedAt: string): boolean {
+   *  memories_au trigger syncs memories_fts, and the v28 triggers keep the
+   *  original text. Used by the compression pipeline.
+   *
+   *  With `expected`, only if the row still holds what the caller read. Returns
+   *  false when nothing was updated. */
+  updateMemoryContent(
+    id: number,
+    content: string,
+    level: number,
+    compressedAt: string,
+    expected?: MemorySnapshot,
+  ): boolean {
     const info = this.db.prepare(`
       UPDATE memories
       SET content = ?, compression_level = ?, compressed_at = ?
-      WHERE id = ?
-    `).run(content, level, compressedAt, id)
+      WHERE id = ? ${expected ? STILL_AS_READ : ''}
+    `).run(content, level, compressedAt, id, ...(expected ? snapshotParams(expected) : []))
     return info.changes > 0
   }
 

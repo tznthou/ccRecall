@@ -110,8 +110,8 @@ const COMPRESSED_NOTE = '(compressed: original text no longer stored)'
  *  excerpt and is asking for the rest, so the per-row cap and default budget
  *  that keep search results short would hand back the same excerpt again.
  *
- *  Stored is not always whole: compression replaces old content with a short
- *  summary, and that has to be said or the remnant reads as the full memory. */
+ *  Stored is not always whole: a memory compressed before v28 has only a short
+ *  summary left, and that has to be said or it reads as the full memory. */
 function formatKeyedMemories(
   memories: KeyedMemory[],
   currentProjectId: string,
