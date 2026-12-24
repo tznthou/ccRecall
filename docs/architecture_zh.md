@@ -89,7 +89,7 @@ Scan 跑到一半又來 event，我們不 queue——設一個 `dirty` flag 等�
 建立滿 60 天、從沒被取用過、來自某個 session 而且那個 session 的資料列還在。（v0.5.0 前這個 tick 還會
 sweep journal 表；那條管線已移除。）
 
-它**不**共用 watcher 的 single-flight。為什麼：watcher 寫 `sessions/messages/topics`，coordinator 寫 `memories`。兩邊表 disjoint，不會污染彼此 state。唯一可能衝突的是 SQLite writer（WAL 一次一個 writer），但那是吞吐量問題不是正確性問題。每引擎各自 single-flight 就是讓各自最壞 case 只綁自己，不拖累別的引擎。
+它**不**共用 watcher 的 single-flight。為什麼：watcher 寫 session 那邊的表（`sessions`／`sessions_fts`／`session_files`／`message_uuids`／主題表），coordinator 寫 `memories`。兩邊表 disjoint，不會污染彼此 state。唯一可能衝突的是 SQLite writer（WAL 一次一個 writer），但那是吞吐量問題不是正確性問題。每引擎各自 single-flight 就是讓各自最壞 case 只綁自己，不拖累別的引擎。
 
 `timer.unref()`——coordinator 的 interval 不擋 process 存活。HTTP server 才是 authoritative keep-alive。這在測試環境下重要：server close 時壓縮 timer 不會卡死 process。
 
