@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Database, CompressionCandidate } from './database.js'
 import type { MemoryService } from './memory-service.js'
+import { COMPRESSION_THRESHOLDS } from './compression-thresholds.js'
 import { scrubErrorMessage } from './log-safe.js'
 
 /**
@@ -20,14 +21,17 @@ import { scrubErrorMessage } from './log-safe.js'
  * — a user's manual memory is treated as an explicit intent and capped at L2.
  */
 
-// Gate thresholds — kept as module-scope constants so decay-curve tuning lives
-// in one place and tests can reference the same values the pipeline uses.
-const L1_AGE_DAYS = 7
-const L1_ACCESS_MAX = 2          // compress when access_count < this
-const L1_EFFECTIVE_CONFIDENCE_MAX = 0.5
-const L2_AGE_DAYS = 30
-const L2_ACCESS_MAX = 4
-const DELETE_AGE_DAYS = 60
+// Gate thresholds are shared with the SQL in Database.getCompressionCandidates().
+// Only the numbers are shared: the conditions are written in both places, so a
+// change to a condition has to be made in both.
+const {
+  L1_AGE_DAYS,
+  L1_ACCESS_MAX,
+  L1_EFFECTIVE_CONFIDENCE_MAX,
+  L2_AGE_DAYS,
+  L2_ACCESS_MAX,
+  DELETE_AGE_DAYS,
+} = COMPRESSION_THRESHOLDS
 
 // Syntactic truncation budgets (chars, not tokens — kept deliberately small so
 // even multi-byte languages stay well under 1KB of storage per row).

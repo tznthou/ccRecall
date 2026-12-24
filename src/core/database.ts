@@ -5,6 +5,7 @@ import { copyFileSync, existsSync } from 'node:fs'
 import { ensureCcrecallDir, secureCcrecallFile } from './secure-dir.js'
 import path from 'node:path'
 import type { Project, SessionMeta, SearchOptions, SessionSearchPage, SessionFile, FileOperation, OutcomeStatus, FileHistoryEntry, SessionFileInput, Memory, MemoryType, Topic, InjectionSource } from './types.js'
+import { COMPRESSION_THRESHOLDS as GATE } from './compression-thresholds.js'
 import { scrubErrorMessage } from './log-safe.js'
 
 /** 64-bit signed hash for message_uuids (v24 dual-hash schema). First 8 bytes
@@ -2562,9 +2563,10 @@ export class Database {
         LEFT JOIN sessions s ON m.session_id = s.id
       )
       WHERE
-        (compression_level = 0 AND age_days >= 7 AND access_count < 2 AND effective_confidence < 0.5)
-        OR (compression_level = 1 AND age_days >= 30 AND access_count < 4)
-        OR (compression_level = 2 AND age_days >= 60 AND session_id IS NOT NULL
+        (compression_level = 0 AND age_days >= ${GATE.L1_AGE_DAYS} AND access_count < ${GATE.L1_ACCESS_MAX}
+            AND effective_confidence < ${GATE.L1_EFFECTIVE_CONFIDENCE_MAX})
+        OR (compression_level = 1 AND age_days >= ${GATE.L2_AGE_DAYS} AND access_count < ${GATE.L2_ACCESS_MAX})
+        OR (compression_level = 2 AND age_days >= ${GATE.DELETE_AGE_DAYS} AND session_id IS NOT NULL
             AND session_exists = 1 AND access_count = 0)
       ORDER BY id ASC
       LIMIT ?
