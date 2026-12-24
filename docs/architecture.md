@@ -85,8 +85,10 @@ If a scan is running and another event fires, we don't queue it — we set a `di
 
 Independent 5-minute timer, independent single-flight. One job per tick:
 `CompressionPipeline.runOnce({ batchSize: 50 })` — age memories, compress them
-in stages (full text → first 150 characters → first 80), and delete those that haven't been
-accessed in 60 days. (Until v0.5.0 the tick also swept the journal table;
+in stages (full text → first 150 characters → first 80), and delete a memory
+only when all of these hold: it is at the last stage, it was created at least
+60 days ago, it has never been accessed, and it came from a session whose row
+is still in the database. (Until v0.5.0 the tick also swept the journal table;
 that pipeline is gone.)
 
 It does *not* share the watcher's single-flight. Here's why: the watcher writes to the session-scoped tables (`sessions` / `sessions_fts` / `session_files` / `message_uuids` / topic tables); the coordinator writes to `memories`. Disjoint tables means they can't corrupt each other's state. What they *can* do is contend for the SQLite writer (WAL serializes one writer at a time), but that's a throughput concern, not a correctness one. Keeping the single-flights per-engine means each one's worst case is bounded by itself, not by the other.

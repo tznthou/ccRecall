@@ -77,12 +77,6 @@ more like an iteration counter than a strict SemVer major).
   memory. The word "image" in ordinary text still counts. Memories already filed
   under `image` stay there. Restart the daemon and your Claude Code sessions
   after upgrading to pick this up.
-- **Replacing a memory no longer leaves its old topics behind.** Saving over an
-  existing key with text that has no topic of its own, such as a very short note,
-  kept the topics of the old text. The memory went on appearing for prompts about
-  a subject it no longer mentioned. Those topics are now removed. A memory
-  already in this state is corrected the next time you save over it. Restart
-  your Claude Code sessions after upgrading to pick this up.
 
 ## [0.12.0] — 2026-12-13
 

@@ -67,7 +67,7 @@ What the numbers don't show: without ccRecall, every session starts cold — you
 | **CJK / mixed-script search** | Trigram tokenizer indexes Chinese / Japanese / Korean text; per-token AND LIKE fallback handles short queries like `UI 記憶` that trigram alone can't match |
 | **Incremental indexing** | Only re-indexes sessions that changed (mtime diffing), handles resumed sessions via UUID dedup |
 | **Metacognition** | `knowledge_map` aggregates topic mentions from sessions + memories. Depth derived from mention count (shallow / medium / deep). Exposed via MCP `recall_context` |
-| **Forgetting curve** | Memories compress over time: full text → first 150 characters → first 80 → deleted. Confidence decays on unused memories. Background maintenance tick runs every 5 min |
+| **Forgetting curve** | Memories compress over time: full text → first 150 characters → first 80. Only old, never-used memories from a session are then deleted. Confidence decays on unused memories. Background maintenance tick runs every 5 min |
 | **Cross-project memory** (v0.4.1) | Memories surface across projects via topic intersection — if two projects share a `knowledge_map` topic, high-confidence memories from one appear in the other's startup injection (max 3 rows, confidence ≥ 0.8 gate) |
 | **Mid-conversation recall** | SessionStart fires once; the `UserPromptSubmit` hook is the second trigger point. Topics from the prompt drive an inverse-document-frequency ranked lookup, suppressed per session and capped at 8 memories. 300 ms timeout, fails silent |
 | **Watch mode** | chokidar-based JSONL watcher picks up new sessions within 2 s; periodic 10 min full-resync covers missed filesystem events |
