@@ -75,11 +75,14 @@ function contentOf(id: number): string {
 }
 
 /** Runs the save while the lock is held; returns its id and how long it waited. */
-async function saveUnderLock(input: MemoryInput): Promise<{ id: number; waited: number }> {
+async function saveUnderLock(
+  input: MemoryInput,
+  save: (input: MemoryInput) => number = (i) => db.saveMemory(i),
+): Promise<{ id: number; waited: number }> {
   const released = await holdWriteLock(dbPath, HOLD_MS)
   const t0 = Date.now()
   try {
-    const id = db.saveMemory(input)
+    const id = save(input)
     return { id, waited: Date.now() - t0 }
   } finally {
     await released()
@@ -114,6 +117,21 @@ describe('saveMemory while another process holds the write lock', () => {
 
     expect(id).toBe(first)
     expect(contentOf(first)).toBe('v2')
+    expect(waited).toBeGreaterThanOrEqual(HOLD_MS / 2)
+  })
+
+  it('waits for the lock when saving a memory together with its topics', async () => {
+    // The path recall_save takes.
+    const { id: first } = db.saveMemoryWithTopics(mem({ content: 'v1', key: 'contended-topics' }), ['old'])
+
+    const { id, waited } = await saveUnderLock(
+      mem({ content: 'v2', key: 'contended-topics' }),
+      (input) => db.saveMemoryWithTopics(input, ['new']).id,
+    )
+
+    expect(id).toBe(first)
+    expect(contentOf(first)).toBe('v2')
+    expect(db.rawAll('SELECT topic_key FROM memory_topics')).toEqual([{ topic_key: 'new' }])
     expect(waited).toBeGreaterThanOrEqual(HOLD_MS / 2)
   })
 })
