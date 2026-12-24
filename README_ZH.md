@@ -15,7 +15,7 @@ Claude Code 的本地記憶服務——索引你的對話歷史，按需召回�
 
 五個立場，不妥協：
 
-1. **本地優先。** 你的機器，你的資料。不上雲、不開帳號、不信任 localhost 以外的任何服務。
+1. **本地優先。** 你的機器，你的資料。不上雲、不開帳號，我們自己的服務只在 localhost。會離開這台機器的，都是經由 Claude Code 送給 Claude：session 用到的記憶，以及記憶抽取要讀的對話文字（[送出什麼、怎麼關](SECURITY.md#threat-model)）。
 2. **SQLite 就是 API。** 一個 `.db` 檔案。`sqlite3` 隨時可查。你的記憶從不是黑箱。
 3. **FTS5，不用向量。** 程式碼對話搜的是檔案路徑、錯誤訊息、工具名稱——關鍵詞就夠了。幾百個 session 的規模，embedding 解決的是不存在的問題。
 4. **LLM 蒸餾，人類策展。** Sonnet 在 session 結束後自動萃取（訂閱方案吃方案用量，API key 實測每次 0.21–0.39 美元）。auto memory 存你親手命名的決策。ccRecall 存沒人會手寫的長尾。
@@ -278,7 +278,7 @@ ccRecall 和 Claude Code 內建的 auto memory（`~/.claude/projects/*/memory/`�
 
 |  | auto memory | ccRecall |
 |---|---|---|
-| **寫入路徑** | Claude 手動策展——新開一個 `.md` 檔 + 更新 MEMORY.md index | 雙軌：規則式 session 摘要（自動、免費）+ 選配 Sonnet extraction（訂閱方案算進用量，API key 實測每次 0.21–0.39 美元；可搜尋的記憶主要來自這條路） |
+| **寫入路徑** | Claude 手動策展——新開一個 `.md` 檔 + 更新 MEMORY.md index | 雙軌：規則式 session 摘要（自動、免費）+ 選配 Sonnet extraction（終端機要自己啟用；Orca chat 裝了 hooks 就預設開啟。訂閱方案算進用量，API key 實測每次 0.21–0.39 美元；可搜尋的記憶主要來自這條路） |
 | **讀取路徑** | 永遠在 session context（MEMORY.md 啟動時就載入） | auto memory 沒答案時，才用 MCP 查詢 |
 | **訊號密度** | 高——值得被命名的決策和偏好 | 長尾——hook 能抓到的都留著 |
 | **適用情境** | 「記住 X」「以後都 Y」——重要偏好、明確決策 | 「上次那個怎麼修的？」——跨多個 session 的回憶 |

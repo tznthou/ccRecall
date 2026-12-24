@@ -15,7 +15,7 @@ A local memory service for Claude Code — indexes your conversation history, re
 
 Five stances, non-negotiable:
 
-1. **Local-first.** Your machine, your data. No cloud, no accounts, no services beyond localhost.
+1. **Local-first.** Your machine, your data. No cloud, no accounts, no services of our own beyond localhost. What does leave goes to Claude, through Claude Code: the memories used in a session, and the conversation text that memory extraction reads ([what is sent, and how to turn it off](SECURITY.md#threat-model)).
 2. **SQLite is the API.** One `.db` file. `sqlite3` to inspect anything. Your memories are never a black box.
 3. **FTS5, not vectors.** Code conversations search for file paths, error messages, tool names — keywords, not vibes. At hundreds of sessions, embeddings solve a problem that doesn't exist.
 4. **LLM distills, human curates.** Sonnet extracts post-session (plan usage on a subscription, $0.21–0.39 a run on an API key). Auto memory holds decisions you name. ccRecall holds the long tail no one writes down by hand.
@@ -283,7 +283,7 @@ ccRecall lives alongside Claude Code's built-in auto memory (`~/.claude/projects
 
 |  | auto memory | ccRecall |
 |---|---|---|
-| **Write path** | Claude curates by hand — new `.md` file + MEMORY.md index line | Two tracks: rule-based session summaries (automatic, free) + opt-in Sonnet extraction (plan usage, or $0.21–0.39 a run on an API key; where most searchable memories come from) |
+| **Write path** | Claude curates by hand — new `.md` file + MEMORY.md index line | Two tracks: rule-based session summaries (automatic, free) + optional Sonnet extraction (opt-in from a terminal, on by default for Orca chat once the hooks are installed; plan usage, or $0.21–0.39 a run on an API key; where most searchable memories come from) |
 | **Read path** | Always in session context (MEMORY.md loads at session start) | On-demand MCP query when auto memory has no entry |
 | **Signal density** | High — facts worth naming | Long tail — everything the hook can extract |
 | **Typical use** | "Remember X" / "always Y" — durable preferences, decisions | "Didn't we fix that?" / "last time" — cross-session recall |
@@ -442,7 +442,7 @@ The real trigger was simpler: I kept re-explaining the same architecture to Clau
 
 Each flows from the manifesto. Each was a conscious choice against a popular alternative.
 
-**Rule-based, with a ceiling.** The daemon uses heuristic extraction (regex patterns, tool usage analysis, outcome inference) for session summaries — zero API cost. For that job, "Edit x8, 5 files, committed" is more useful than a paragraph of prose. But rule-based has a ceiling: it handles structured signals (tool calls, file edits, commit messages) well; it misses discussion-only decisions, nuanced trade-offs, and anything that lives in natural language. That ceiling is why v0.4.1 added post-session Haiku extraction (~$0.001/session) — an LLM pass that catches what heuristics can't. In practice, the memories I actually search for mostly come from that post-session pass (on Sonnet since v0.9.0) or manual `recall_save`, not the rule-based layer. The daemon itself never calls an LLM; the LLM pass is opt-in and runs outside the daemon as a separate process.
+**Rule-based, with a ceiling.** The daemon uses heuristic extraction (regex patterns, tool usage analysis, outcome inference) for session summaries — zero API cost. For that job, "Edit x8, 5 files, committed" is more useful than a paragraph of prose. But rule-based has a ceiling: it handles structured signals (tool calls, file edits, commit messages) well; it misses discussion-only decisions, nuanced trade-offs, and anything that lives in natural language. That ceiling is why v0.4.1 added post-session Haiku extraction (~$0.001/session) — an LLM pass that catches what heuristics can't. In practice, the memories I actually search for mostly come from that post-session pass (on Sonnet since v0.9.0) or manual `recall_save`, not the rule-based layer. The daemon itself never calls an LLM; the LLM pass is optional and runs outside the daemon as a separate process.
 
 **FTS5, not vector search.** Semantic search sounds better on paper, but for conversation logs — specific tools, file paths, error messages — keyword matching wins. FTS5 queries run in <10ms locally. No embedding model, no Chroma, no Docker container. At hundreds of sessions (not millions of documents), Karpathy's own analysis confirms: "plain index + keyword search is already sufficient under 500 sources."
 

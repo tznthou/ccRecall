@@ -6,7 +6,7 @@
 
 You have a genius friend named Claude who codes, debugs, and refactors better than most humans — but he has goldfish memory. Every time you close the session, everything resets. The bug you solved together yesterday? Strangers again tomorrow. The architecture you spent 20 minutes explaining? You'll explain it again next week.
 
-ccRecall is Claude's memory implant. It reads the JSONL conversation logs Claude Code writes to `~/.claude/projects/`, quietly extracts the key moments into SQLite, and slips a note to Claude on the next session: "Last time you decided on approach A and fixed bug B." Zero API cost. Runs entirely locally.
+ccRecall is Claude's memory implant. It reads the JSONL conversation logs Claude Code writes to `~/.claude/projects/`, quietly extracts the key moments into SQLite, and slips a note to Claude on the next session: "Last time you decided on approach A and fixed bug B." The service itself runs locally at zero API cost; the optional memory extraction uses Claude.
 
 If you want the deep mechanics, jump to "Going Deeper" at the end.
 
@@ -86,7 +86,7 @@ After the three setup steps you might reasonably wonder: does it just keep runni
    The next section walks you through wiring these up. Once configured, Claude Code calls ccRecall at three moments automatically:
    - **SessionStart**: relevant memories are injected into Claude's context *before* your first prompt — you never have to ask it to "look something up"
    - **UserPromptSubmit**: memories related to the prompt you just sent are injected, at most 8 per session
-   - **SessionEnd**: the hook confirms the just-finished session is indexed (triggering a rescue reindex if the daemon hasn't seen the JSONL yet). Memory *writing* happens separately: the optional post-session extraction wrapper distills the session via Sonnet into keyed memories, and manual `recall_save` works any time.
+   - **SessionEnd**: the hook confirms the just-finished session is indexed (triggering a rescue reindex if the daemon hasn't seen the JSONL yet). Memory *writing* happens separately: the optional post-session extraction wrapper distills the session via Sonnet into keyed memories (in Orca chat, this hook starts that extraction itself, on by default), and manual `recall_save` works any time.
 
 The takeaway: **install + hooks = set and forget**. ccRecall accumulates on its own.
 
@@ -124,14 +124,15 @@ tail -f ~/Library/Logs/ccrecall/ccrecall.out.log
 curl "http://127.0.0.1:7749/session/last?cwd=$PWD" | jq
 ```
 
-The `memories` table count won't move from a hook fire alone — memories are
-written by the post-session extraction wrapper or a manual `recall_save`.
+Outside Orca chat, the `memories` table count won't move from a hook fire alone —
+memories are written by the post-session extraction wrapper or a manual
+`recall_save`.
 
 ---
 
 ## Enabling Automatic Memory Extraction (Optional)
 
-Steps 1–3 plus hooks give you memory **injection** and manual `recall_save`. To also get **automatic** memory extraction — where Sonnet distills each session into keyed memories after it ends — source the extraction wrapper in your shell:
+Steps 1–3 plus hooks give you memory **injection** and manual `recall_save`. To also get **automatic** memory extraction — where Sonnet distills each session into keyed memories after it ends — source the extraction wrapper in your shell. (Orca chat doesn't need this: once the hooks are installed, extraction runs when a chat ends. Set `CCRECALL_HOOK_EXTRACT=off` to turn it off.)
 
 ```bash
 # Add to ~/.zshrc or ~/.bashrc (adjust if you used pnpm/yarn)
@@ -167,7 +168,9 @@ alias ccdm='ccrecall-extract'
 
 **What extraction costs:** each extraction is a short Sonnet session. On a Claude subscription it counts against your plan's usage like any other session. With an `ANTHROPIC_API_KEY` it is billed, and each run is capped at `CCRECALL_EXTRACT_MAX_BUDGET_USD` (default `0.50`). The runs we measured cost $0.21–0.39 at `high` and $0.64–0.97 at `max`, so raise the cap before choosing `max`.
 
-**Without this step**, memories only accumulate when you explicitly call `recall_save` during a session. The extraction wrapper is what makes the memory layer grow automatically.
+**What gets sent:** the conversation text goes to Claude through Claude Code, without redaction. Tool calls, tool results and thinking are left out. [SECURITY.md](../SECURITY.md#threat-model) has the full list.
+
+**Without this step**, terminal sessions only add memories when you explicitly call `recall_save` during a session. In a terminal, the extraction wrapper is what makes the memory layer grow automatically.
 
 ---
 
@@ -299,7 +302,7 @@ A: Check `claude mcp list` shows `ccrecall`. If not, re-run `claude mcp add`. Cl
 - To save: "use recall_save to remember xxx"
 
 **Q: Are my conversations uploaded anywhere?**
-A: No. ccRecall runs fully locally; the SQLite DB lives at `~/.ccrecall/` and nothing leaves your machine. The summarizer is rule-based — no LLM calls.
+A: Not to any server of ours: the SQLite DB stays in `~/.ccrecall/`, and the daemon, the hooks and the MCP server make no outbound connection. But some of it does go to Claude, through Claude Code. Memories used in a session become part of that conversation. Memory extraction runs `claude -p` and sends the conversation text of a finished session; it is on by default for Orca chat once the hooks are installed (`CCRECALL_HOOK_EXTRACT=off` turns it off), and in a terminal it runs only if you use `ccrecall-extract` or `ccmem-backfill`. See [SECURITY.md](../SECURITY.md#threat-model) for exactly what is sent.
 
 **Q: Does it modify `~/.claude/`?**
 A: Only when you run `ccmem install-hooks` or `ccmem uninstall-hooks`. Those edit the hook entries in `~/.claude/settings.json` and back up the existing file next to it first. Everything else is read-only against `~/.claude/`: ccRecall keeps its data in `~/.ccrecall/` and its logs in `~/Library/Logs/ccrecall/`.

@@ -13,7 +13,7 @@ recall loop better without bloating the surface area?"
   `settings.json` that `ccmem install-hooks` / `uninstall-hooks` edits when the
   user runs it. PRs that write, modify, or delete anything else under that tree
   will be rejected.
-- ccRecall is **localhost only**. Network-exposing features (remote ingest,
+- ccRecall's server is **localhost only**. Network-exposing features (remote ingest,
   cloud sync, auth layers) are out of scope — if you need that, fork.
 
 ## Development setup

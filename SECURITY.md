@@ -21,8 +21,32 @@ assumes:
   macOS, `ccmem install-daemon` also writes a LaunchAgent plist under
   `~/Library/LaunchAgents/` and sends the daemon's logs to
   `~/Library/Logs/ccrecall/`.
-- **External network**: none. ccRecall does not phone home, fetch updates, or
-  make any outbound request at runtime.
+- **External network**: the daemon, the hooks and the MCP server make no
+  outbound connection of their own. ccRecall does not phone home or fetch
+  updates, and its hooks only call `127.0.0.1`. Your data does reach Claude
+  through Claude Code, which makes the connection, in two ways:
+  - **Memories used in a session.** What the hooks inject and the MCP tools
+    return becomes part of your Claude Code conversation, and is sent like the
+    rest of it.
+  - **Memory extraction.** This runs `claude -p` on a finished session. Three
+    things start it:
+    - The SessionEnd hook, when an Orca chat ends. This is **on by default once
+      the hooks are installed**; set `CCRECALL_HOOK_EXTRACT=off` to turn it off.
+      Orca workers and terminal sessions are skipped.
+    - `ccrecall-extract`, when a session you started with it ends. It exists only
+      if you source `scripts/post-session-extract.sh` in your shell. Set
+      `CCRECALL_SKIP_EXTRACT=1` to skip extraction.
+    - `ccmem-backfill` (`scripts/backfill-extract.sh`), when you run it.
+      `--dry-run` sends nothing.
+
+    Each run sends the text of the conversation, up to its first 200,000 bytes:
+    your messages, Claude's replies, and notes or messages from other agents.
+    Tool calls, tool results and thinking are left out, but the text is **not
+    redacted**, so a secret typed into the chat is sent too. The run also sends
+    the session ID, message IDs, the project ID (made from the project's folder
+    path), the date and the extraction instructions. The model can search your
+    stored memories during the run, and those results are sent as well. Claude
+    Code may add context of its own.
 - **Dependencies**: `better-sqlite3`, `chokidar`, `@modelcontextprotocol/sdk`,
   `zod`. See `package.json` for exact versions; `pnpm-lock.yaml` is authoritative.
 

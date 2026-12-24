@@ -22,7 +22,7 @@
 - DB: better-sqlite3 + FTS5（同步 API，零外部依賴）
 - HTTP: 輕量 HTTP server（localhost only）
 - 摘要引擎: 規則式（零 API 成本），不依賴 LLM
-- 純唯讀應用——絕對不修改 `~/.claude/` 下的任何檔案
+- 對 `~/.claude/` 唯讀——絕對不修改其中任何檔案。唯一例外：使用者自己執行 `ccmem install-hooks`／`uninstall-hooks` 時，會改 `settings.json` 裡的 hook 條目，並先備份原檔
 - JSONL parser 採寬容模式：未知結構保留 raw JSON，不中斷解析
 - 不用 Docker、不用 Electron、不用向量資料庫
 
