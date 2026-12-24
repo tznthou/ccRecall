@@ -48,7 +48,7 @@ export interface MemoryInput {
    *  save with the same (project_id, key) updates instead of inserting. */
   key?: string | null
   /** v0.7.3: who wrote this. Defaults to 'explicit' — the fail-safe direction,
-   *  because the guard in saveMemory refuses to let 'agent-inferred' overwrite
+   *  because the guard in writeMemory refuses to let 'agent-inferred' overwrite
    *  'explicit'. An extraction that forgets the parameter therefore over-protects
    *  its own row rather than destroying a hand-written one. */
   origin?: MemoryOrigin
@@ -2024,6 +2024,54 @@ export class Database {
   // ── Memories ──
 
   saveMemory(input: MemoryInput): number {
+    // 2026-10-14: IMMEDIATE, not the default DEFERRED. The daemon writes this
+    // same file and holds the write lock for seconds while it re-indexes a
+    // session. A deferred transaction would start with a SELECT in writeMemory,
+    // and SQLite does not run the busy handler when a read transaction upgrades
+    // to a write, so the save failed with SQLITE_BUSY in 0 ms and busy_timeout
+    // never applied. Every branch writes anyway, so taking the write lock up
+    // front costs nothing — and it is what actually closes the TOCTOU window
+    // between looking a key up and replacing its row.
+    return this.db.transaction(() => this.writeMemory(input).id).immediate()
+  }
+
+  /** Save a memory together with the topics of its text, so that another writer
+   *  can never leave one save's topics on another save's text. `topicKeys` may be
+   *  empty: replacing a keyed memory still has to clear the old text's topics.
+   *
+   *  Topics never cost the memory. If they cannot be written the memory is saved
+   *  anyway, its previous topics stay, and the reason comes back as `topicError`. */
+  saveMemoryWithTopics(input: MemoryInput, topicKeys: string[]): { id: number; topicError?: unknown } {
+    let topicError: unknown
+    const save = this.db.transaction(() => {
+      const { id, projectId, written } = this.writeMemory(input)
+      if (!written) return id
+      try {
+        // Each call is its own savepoint in here, so a failure undoes only that
+        // call: a failed rebuild keeps the topics that were just written.
+        this.saveMemoryTopics(id, projectId ?? '', topicKeys)
+        if (projectId) this.rebuildKnowledgeMap(projectId)
+      } catch (err) {
+        topicError = err
+      }
+      return id
+    })
+    try {
+      // IMMEDIATE for the reason given in saveMemory.
+      return { id: save.immediate(), topicError }
+    } catch (err) {
+      // Some errors (disk full, I/O) make SQLite roll back the whole transaction,
+      // memory included, and the commit then fails. If the topics brought that
+      // on, save the memory without them.
+      if (topicError === undefined) throw err
+      return { id: this.saveMemory(input), topicError }
+    }
+  }
+
+  /** The one place a memory row is written. Callers must already hold the write
+   *  lock: this reads the existing row before replacing it. `written` is false
+   *  when the save was refused, in which case the stored text did not change. */
+  private writeMemory(input: MemoryInput): { id: number; projectId: string | null; written: boolean } {
     // Phase 4b: denormalize project_id.
     // Session-backed memories are ALWAYS derived from sessions.project_id — caller-
     // supplied projectId is ignored for session-backed rows to prevent forged scope
@@ -2043,83 +2091,55 @@ export class Database {
     }
 
     const key = input.key ?? null
-
-    // v0.4.1: key-based upsert — same (project_id, key) updates instead of inserting.
-    // Wrapped in transaction to prevent TOCTOU race between SELECT and UPDATE/INSERT.
     const origin: MemoryOrigin = input.origin ?? 'explicit'
 
+    // v0.4.1: key-based upsert — same (project_id, key) updates instead of inserting.
     if (key) {
-      const upsert = this.db.transaction(() => {
-        const existing = this.db.prepare(`
-          SELECT id, origin FROM memories
-          WHERE key = ? AND COALESCE(project_id, '') = COALESCE(?, '')
-        `).get(key, projectId) as { id: number; origin: MemoryOrigin } | undefined
+      const existing = this.db.prepare(`
+        SELECT id, origin FROM memories
+        WHERE key = ? AND COALESCE(project_id, '') = COALESCE(?, '')
+      `).get(key, projectId) as { id: number; origin: MemoryOrigin } | undefined
 
-        if (existing) {
-          // v0.7.3: extraction must not displace what the user wrote by hand.
-          // Every other combination keeps last-writer-wins — including explicit
-          // over agent-inferred, which is the user correcting the extractor and
-          // promotes the row so later extractions cannot undo the correction.
-          if (existing.origin === 'explicit' && origin === 'agent-inferred') {
-            // Provenance is still additive: refusing the content change is no
-            // reason to drop a session id this row did not have. Nothing else
-            // moves — in particular not access_count or compression_level,
-            // which the unguarded update below resets. Resetting them on a
-            // write we just refused would distort decay ranking and re-run the
-            // compression pipeline over content that never changed.
-            this.db.prepare(`
-              UPDATE memories
-              SET session_id = COALESCE(session_id, ?),
-                  message_id = COALESCE(message_id, ?)
-              WHERE id = ?
-            `).run(input.sessionId, input.messageId, existing.id)
-            return existing.id
-          }
-
+      if (existing) {
+        // v0.7.3: extraction must not displace what the user wrote by hand.
+        // Every other combination keeps last-writer-wins — including explicit
+        // over agent-inferred, which is the user correcting the extractor and
+        // promotes the row so later extractions cannot undo the correction.
+        if (existing.origin === 'explicit' && origin === 'agent-inferred') {
+          // Provenance is still additive: refusing the content change is no
+          // reason to drop a session id this row did not have. Nothing else
+          // moves — in particular not access_count or compression_level,
+          // which the unguarded update below resets. Resetting them on a
+          // write we just refused would distort decay ranking and re-run the
+          // compression pipeline over content that never changed.
           this.db.prepare(`
             UPDATE memories
-            SET content = ?, confidence = ?, type = ?, origin = ?,
-                session_id = COALESCE(?, session_id),
-                message_id = COALESCE(?, message_id),
-                access_count = 0, last_accessed = NULL,
-                compression_level = 0, compressed_at = NULL
+            SET session_id = COALESCE(session_id, ?),
+                message_id = COALESCE(message_id, ?)
             WHERE id = ?
-          `).run(
-            input.content,
-            input.confidence ?? 0.8,
-            input.type,
-            origin,
-            input.sessionId,
-            input.messageId,
-            existing.id,
-          )
-          return existing.id
+          `).run(input.sessionId, input.messageId, existing.id)
+          return { id: existing.id, projectId, written: false }
         }
 
-        const info = this.db.prepare(`
-          INSERT INTO memories (session_id, message_id, content, type, confidence, project_id, key, origin)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        this.db.prepare(`
+          UPDATE memories
+          SET content = ?, confidence = ?, type = ?, origin = ?,
+              session_id = COALESCE(?, session_id),
+              message_id = COALESCE(?, message_id),
+              access_count = 0, last_accessed = NULL,
+              compression_level = 0, compressed_at = NULL
+          WHERE id = ?
         `).run(
+          input.content,
+          input.confidence ?? 0.8,
+          input.type,
+          origin,
           input.sessionId,
           input.messageId,
-          input.content,
-          input.type,
-          input.confidence ?? 0.8,
-          projectId,
-          key,
-          origin,
+          existing.id,
         )
-        return Number(info.lastInsertRowid)
-      })
-      // 2026-10-14: IMMEDIATE, not the default DEFERRED. The daemon writes this
-      // same file and holds the write lock for seconds while it re-indexes a
-      // session. A deferred transaction starts with the SELECT above, and SQLite
-      // does not run the busy handler when a read transaction upgrades to a
-      // write, so the save failed with SQLITE_BUSY in 0 ms and busy_timeout
-      // never applied. Every branch above writes anyway, so taking the write
-      // lock up front costs nothing — and it is what actually closes the
-      // TOCTOU window the v0.4.1 note above is about.
-      return upsert.immediate()
+        return { id: existing.id, projectId, written: true }
+      }
     }
 
     const info = this.db.prepare(`
@@ -2135,7 +2155,7 @@ export class Database {
       key,
       origin,
     )
-    return Number(info.lastInsertRowid)
+    return { id: Number(info.lastInsertRowid), projectId, written: true }
   }
 
   /** Every memory filed under exactly this key, in any project: the given

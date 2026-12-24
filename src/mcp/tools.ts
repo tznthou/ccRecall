@@ -394,7 +394,8 @@ export function recallSaveHandler(
       }
     }
 
-    const id = db.saveMemory({
+    // Topics go in with the memory — Phase 3 Tier 0 needs memory_topics to exist.
+    const { id, topicError } = db.saveMemoryWithTopics({
       sessionId: args.sessionId ?? null,
       messageId,
       content: args.content,
@@ -403,27 +404,12 @@ export function recallSaveHandler(
       projectId: args.projectId ?? null,
       key: args.key ?? null,
       origin: args.origin,
-    })
-
-    // Auto topic extraction — Phase 3 Tier 0 needs memory_topics to exist.
-    // Resolve projectId the same way saveMemory does (session-backed →
-    // sessions.project_id; manual → caller-supplied) to stay in sync.
-    const topicKeys = extractTopicsFromContent(args.content)
-    if (topicKeys.length > 0) {
-      let resolvedProjectId: string | null = args.projectId ?? null
-      if (args.sessionId) {
-        const sess = db.getSessionById(args.sessionId)
-        if (sess) resolvedProjectId = sess.projectId
-      }
-      const topicProjectId = resolvedProjectId ?? ''
-      try {
-        db.saveMemoryTopics(id, topicProjectId, topicKeys)
-        if (topicProjectId) {
-          db.rebuildKnowledgeMap(topicProjectId)
-        }
-      } catch (err) {
-        console.warn('[recall_save] topic extraction failed:', err instanceof Error ? err.message : String(err))
-      }
+    }, extractTopicsFromContent(args.content))
+    if (topicError !== undefined) {
+      console.warn(
+        '[recall_save] topic extraction failed:',
+        topicError instanceof Error ? topicError.message : String(topicError),
+      )
     }
 
     return textResult(`Saved memory #${id} (type: ${args.type})${provenanceNote}`)
