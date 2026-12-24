@@ -100,10 +100,6 @@ export function buildHookCommand(scriptPath: string, nodeBin: string = process.e
   return `${nodeBin} ${scriptPath}`
 }
 
-export function buildHookEntry(scriptPath: string, nodeBin?: string): HookCommand {
-  return { type: 'command', command: buildHookCommand(scriptPath, nodeBin) }
-}
-
 export function resolveSettingsPath(home: string = os.homedir()): string {
   return path.join(home, '.claude', 'settings.json')
 }

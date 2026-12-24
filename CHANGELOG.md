@@ -38,6 +38,22 @@ more like an iteration counter than a strict SemVer major).
   was open before the upgrade keeps its old MCP server, which cannot open a
   memory by its key.
 
+### Removed
+
+- **Unused exports in `dist/core`.** Nothing in ccRecall called them. The
+  commands, hooks, HTTP API and MCP tools work as before, and the database is
+  unchanged. This matters only if your own code imports files from the installed
+  package, which was never a documented use:
+  - `dist/core/index.js` is gone. Import from the module itself, such as
+    `dist/core/database.js`.
+  - `Database` no longer has `getSubagentSessions`, `deleteSubagentSessions`,
+    `getMemoriesBySessionId`, `getOrphanMemoryIds`, `getStaleMemoryIds` or
+    `getSessionTopicKeys`.
+  - `buildHookEntry` and the types `SubagentSession` and `MemoryQueryResult` are
+    gone. `MessageInput` keeps only the three fields that indexing reads: `uuid`,
+    `inputTokens` and `outputTokens`. The indexer's progress type no longer lists
+    `'parsing'`, a phase it never reported.
+
 ### Fixed
 
 - **Compression no longer overwrites a memory saved at the same moment.** If a

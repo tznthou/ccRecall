@@ -9,25 +9,9 @@ import type { MessageInput } from '../src/core/database'
 let tmpDir: string
 let db: Database
 
-/** 建立測試用 message，rawJson 預設 null */
-function msg(overrides: Partial<MessageInput> & { type: string; sequence: number }): MessageInput {
-  return {
-    uuid: null,
-    role: null,
-    contentText: null,
-    contentJson: null,
-    hasToolUse: false,
-    hasToolResult: false,
-    toolNames: [],
-    timestamp: null,
-    rawJson: null,
-    inputTokens: null,
-    outputTokens: null,
-    cacheReadTokens: null,
-    cacheCreationTokens: null,
-    model: null,
-    ...overrides,
-  }
+/** 建立測試用 message，未指定的欄位為 null */
+function msg(overrides: Partial<MessageInput>): MessageInput {
+  return { uuid: null, inputTokens: null, outputTokens: null, ...overrides }
 }
 
 beforeEach(async () => {
@@ -134,8 +118,8 @@ describe('indexSession', () => {
       startedAt: '2024-06-01T10:00:00.000Z',
       endedAt: '2024-06-01T10:00:05.000Z',
       messages: [
-        msg({ type: 'user', role: 'user', uuid: 'u1', sequence: 0 }),
-        msg({ type: 'assistant', role: 'assistant', uuid: 'a1', sequence: 1 }),
+        msg({ uuid: 'u1' }),
+        msg({ uuid: 'a1' }),
       ],
     })
 
@@ -166,7 +150,7 @@ describe('indexSession', () => {
       title: 'Original', messageCount: 1, filePath: '/tmp/fake.jsonl', fileSize: 512,
       fileMtime: '2024-06-01T10:00:00.000Z',
       startedAt: '2024-06-01T10:00:00.000Z', endedAt: '2024-06-01T10:00:00.000Z',
-      messages: [msg({ type: 'user', role: 'user', uuid: 'old-uuid', sequence: 0 })],
+      messages: [msg({ uuid: 'old-uuid' })],
     })
 
     db.indexSession({
@@ -174,7 +158,7 @@ describe('indexSession', () => {
       title: 'Updated', messageCount: 1, filePath: '/tmp/fake.jsonl', fileSize: 600,
       fileMtime: '2024-06-01T11:00:00.000Z',
       startedAt: '2024-06-01T10:00:00.000Z', endedAt: '2024-06-01T10:00:00.000Z',
-      messages: [msg({ type: 'user', role: 'user', uuid: 'new-uuid', sequence: 0 })],
+      messages: [msg({ uuid: 'new-uuid' })],
     })
 
     const sessions = db.getSessions('proj-1')
@@ -237,13 +221,13 @@ describe('archiveStaleSessionsExcept', () => {
       sessionId: 'keep-me', projectId: 'proj-1', projectDisplayName: '/test',
       title: null, messageCount: 1, filePath: '/tmp/a.jsonl', fileSize: 0,
       fileMtime: '2024-01-01T00:00:00.000Z', startedAt: null, endedAt: null,
-      messages: [msg({ type: 'user', role: 'user', uuid: 'keep-u1', sequence: 0 })],
+      messages: [msg({ uuid: 'keep-u1' })],
     })
     db.indexSession({
       sessionId: 'archive-me', projectId: 'proj-1', projectDisplayName: '/test',
       title: null, messageCount: 1, filePath: '/tmp/b.jsonl', fileSize: 0,
       fileMtime: '2024-01-01T00:00:00.000Z', startedAt: null, endedAt: null,
-      messages: [msg({ type: 'user', role: 'user', uuid: 'arch-u1', sequence: 0 })],
+      messages: [msg({ uuid: 'arch-u1' })],
     })
 
     db.archiveStaleSessionsExcept(new Set(['keep-me']))
@@ -265,7 +249,7 @@ describe('archiveStaleSessionsExcept', () => {
       sessionId: 'revive-me', projectId: 'proj-1', projectDisplayName: '/test',
       title: 'Original', messageCount: 1, filePath: '/tmp/c.jsonl', fileSize: 0,
       fileMtime: '2024-01-01T00:00:00.000Z', startedAt: null, endedAt: null,
-      messages: [msg({ type: 'user', role: 'user', uuid: 'rev-u1', sequence: 0 })],
+      messages: [msg({ uuid: 'rev-u1' })],
     })
 
     db.archiveStaleSessionsExcept(new Set([]))
@@ -277,7 +261,7 @@ describe('archiveStaleSessionsExcept', () => {
       sessionId: 'revive-me', projectId: 'proj-1', projectDisplayName: '/test',
       title: 'Revived', messageCount: 1, filePath: '/tmp/c.jsonl', fileSize: 100,
       fileMtime: '2024-01-02T00:00:00.000Z', startedAt: null, endedAt: null,
-      messages: [msg({ type: 'user', role: 'user', uuid: 'rev-u2', sequence: 0 })],
+      messages: [msg({ uuid: 'rev-u2' })],
     })
 
     sessions = db.getSessions('proj-1')
