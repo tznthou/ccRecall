@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import path from 'node:path'
 import os from 'node:os'
 import { mkdtemp, rm } from 'node:fs/promises'
+import BetterSqlite3 from 'better-sqlite3'
 import { Database } from '../src/core/database'
 import type { CompressionCandidate } from '../src/core/database'
 import { MemoryService } from '../src/core/memory-service'
@@ -195,6 +196,71 @@ describe('planTransition() — L2 content source', () => {
       expect(a.newContent.endsWith('...')).toBe(true)
       expect(a.newContent.length).toBeLessThanOrEqual(83)
     }
+  })
+})
+
+describe('getCompressionCandidates() and planTransition() agree at every threshold', () => {
+  const NOW = Date.parse('2026-01-01T00:00:00Z')
+  const DAY = 86_400_000
+  const SECOND = 1 / 86_400 // in days
+
+  let clock: BetterSqlite3.Database
+
+  // Landing exactly on a threshold needs a clock that does not move and a
+  // confidence that does not decay. Everything else is SQLite's own behaviour.
+  beforeEach(() => {
+    clock = new BetterSqlite3(':memory:')
+    const julianday = clock.prepare('SELECT julianday(?)').pluck()
+    const raw = db['db']
+    raw.function('julianday', { deterministic: true }, (t: unknown) =>
+      julianday.get(t === 'now' ? new Date(NOW).toISOString() : t))
+    // Must take one argument: SQLite picks functions by argument count.
+    raw.function('exp', { deterministic: true }, (x: unknown) => (x === null ? null : 1))
+    db.upsertProject('p', 'P')
+    db.rawExec(`INSERT INTO sessions (id, project_id, file_path) VALUES ('s', 'p', '/tmp/s.jsonl')`)
+  })
+
+  afterEach(() => { clock.close() })
+
+  // Expected values are written out rather than taken from the constants, so
+  // this also fails if a shared value is changed by accident.
+  it.each([
+    // level, age (days), access, confidence, session, expected
+    [0, 7, 1, 0.49, null, 'compress'],
+    [0, 7 - SECOND, 1, 0.49, null, 'skip'],
+    [0, 7 + SECOND, 1, 0.49, null, 'compress'],
+    [0, 7, 2, 0.49, null, 'skip'],
+    [0, 7, 1, 0.5, null, 'skip'],
+    [0, 7, 1, 0.499999, null, 'compress'],
+    [1, 30, 3, 1, null, 'compress'],
+    [1, 30 - SECOND, 3, 1, null, 'skip'],
+    [1, 30 + SECOND, 3, 1, null, 'compress'],
+    [1, 30, 4, 1, null, 'skip'],
+    [2, 60, 0, 1, 's', 'delete'],
+    [2, 60 - SECOND, 0, 1, 's', 'skip'],
+    [2, 60 + SECOND, 0, 1, 's', 'delete'],
+    [2, 60, 1, 1, 's', 'skip'],
+    [2, 60, 0, 1, null, 'skip'],
+    [2, 60, 0, 1, 'gone', 'skip'],
+  ] as const)('L%i, age %d, access %i, confidence %d, session %s → %s', (
+    level, ageDays, accessCount, confidence, sessionId, expected,
+  ) => {
+    const id = db.saveMemory({ sessionId: null, messageId: null, type: 'decision', content: 'body' })
+    db['db'].prepare(`
+      UPDATE memories SET compression_level = ?, created_at = ?, access_count = ?, confidence = ?, session_id = ?
+      WHERE id = ?
+    `).run(level, new Date(NOW - Math.round(ageDays * DAY)).toISOString(), accessCount, confidence, sessionId, id)
+
+    const planned = planTransition(candidate({
+      id, compressionLevel: level, ageDays, accessCount, effectiveConfidence: confidence,
+      sessionId, sessionExists: sessionId === 's',
+    }))
+    const selected = db.getCompressionCandidates(10)
+
+    expect(planned.kind).toBe(expected)
+    expect(selected.map(c => c.id)).toEqual(expected === 'skip' ? [] : [id])
+    // What SQL computed leads to the same decision as the values set above.
+    for (const c of selected) expect(planTransition(c)).toEqual(planned)
   })
 })
 
