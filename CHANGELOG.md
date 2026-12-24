@@ -57,6 +57,12 @@ more like an iteration counter than a strict SemVer major).
   version already compressed are marked as compressed: their original text is no
   longer stored. Keyword search is unchanged. Restart Claude Code sessions
   after upgrading so they load the new MCP server.
+- **Prompts sent by tools no longer pull in memories.** Background-task
+  notifications, Orca worker dispatches and messages relayed between agents
+  reach the prompt hook like anything you type, and the paths and boilerplate in
+  them matched unrelated memories. A prompt that opens with one of these markers
+  now gets no memory. Mentioning a marker later in a prompt of your own changes
+  nothing. Restart the daemon after upgrading to pick this up.
 
 ## [0.12.0] — 2026-12-13
 
