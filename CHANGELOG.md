@@ -103,6 +103,14 @@ more like an iteration counter than a strict SemVer major).
   whole save fails, as it can on a full disk, you get an error and the existing
   memory is left as it was. This update does not change topics that are already
   wrong. Restart your Claude Code sessions after upgrading to pick this up.
+- **`install-hooks` and `uninstall-hooks` no longer drop `matcher` from your
+  hooks.** Both commands rewrote the hook blocks in `~/.claude/settings.json`
+  with only the list of commands, so a hook limited to `startup`, for example,
+  began to run every time. Every other field on a block, and fields such as
+  `timeout` on an outdated ccRecall entry, were lost the same way. They are now
+  kept. A `matcher` that is already gone does not come back by itself: each run
+  that changed the file saved the previous version next to it as
+  `settings.json.bak-<time>`, so you can copy it from there.
 
 ## [0.12.0] — 2026-12-13
 
