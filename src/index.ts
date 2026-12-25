@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
-import path from 'node:path'
-import os from 'node:os'
 import { createServer } from './api/server.js'
 import { coalesceRescue } from './api/routes.js'
 import { Database } from './core/database.js'
+import { DEFAULT_PORT, resolveDbPath } from './core/defaults.js'
 import { runIndexer } from './core/indexer.js'
 import { MemoryService } from './core/memory-service.js'
 import { MaintenanceCoordinator } from './core/maintenance-coordinator.js'
@@ -66,7 +65,7 @@ if (subcommand === 'install-daemon' || subcommand === 'uninstall-daemon') {
 }
 
 function printHelp(): void {
-  const port = process.env.CCRECALL_PORT ?? '7749'
+  const port = process.env.CCRECALL_PORT ?? DEFAULT_PORT
   console.log(`ccRecall — AI memory service for Claude Code
 
 Usage:
@@ -83,16 +82,16 @@ Usage:
   ccmem --version                  Print the installed package version
 
 Environment:
-  CCRECALL_PORT                    HTTP port (default: 7749)
+  CCRECALL_PORT                    HTTP port (default: ${DEFAULT_PORT})
   CCRECALL_DB_PATH                 SQLite path (default: ~/.ccrecall/ccrecall.db)
 
 See docs/launchd.md for manual install and troubleshooting.`)
 }
 
 async function startDaemon(): Promise<void> {
-  const rawPort = parseInt(process.env.CCRECALL_PORT ?? '7749', 10)
-  const PORT = Number.isFinite(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 7749
-  const DB_PATH = process.env.CCRECALL_DB_PATH ?? path.join(os.homedir(), '.ccrecall', 'ccrecall.db')
+  const rawPort = parseInt(process.env.CCRECALL_PORT ?? String(DEFAULT_PORT), 10)
+  const PORT = Number.isFinite(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : DEFAULT_PORT
+  const DB_PATH = resolveDbPath()
 
   const db = new Database(DB_PATH)
   console.log(`Database initialized at ${DB_PATH}`)

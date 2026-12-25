@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
-import path from 'node:path'
-import os from 'node:os'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { Database } from '../core/database.js'
+import { resolveDbPath } from '../core/defaults.js'
 import { readPackageVersion } from '../core/version.js'
 import { registerTools } from './tools.js'
 
-const DB_PATH = process.env.CCRECALL_DB_PATH ?? path.join(os.homedir(), '.ccrecall', 'ccrecall.db')
+const DB_PATH = resolveDbPath()
 
 async function main(): Promise<void> {
   const db = new Database(DB_PATH)

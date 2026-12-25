@@ -970,6 +970,22 @@ const migrations: Migration[] = [
   },
 ]
 
+/** How long a connection waits for another process's lock before SQLITE_BUSY. */
+const BUSY_TIMEOUT_MS = 5000
+
+// Upper bounds on the row limit a caller may ask for. Queries share a name only
+// where the limit bounds the same thing, so equal values may change separately.
+
+/** searchSessions: sessions per page. */
+const MAX_SESSION_SEARCH_ROWS = 100
+/** queryMemories, getMemoriesByTopics: memories found by keyword or topic. */
+const MAX_MEMORY_LOOKUP_ROWS = 100
+/** getStartupMemories: memories offered to one SessionStart injection. */
+const MAX_STARTUP_ROWS = 50
+/** getMemoriesByTopicRelevance: candidates for one prompt, fetched before the
+ *  caller drops those the session has already seen. */
+const MAX_PROMPT_CANDIDATE_ROWS = 50
+
 export class Database {
   private db: BetterSqlite3.Database
   private readonly dbPath: string
@@ -1053,7 +1069,7 @@ export class Database {
     }
     this.db.pragma('journal_mode = WAL')
     this.db.pragma('foreign_keys = ON')
-    this.db.pragma('busy_timeout = 5000')
+    this.db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`)
     // Phase 4b: register exp() as a user function for effective-confidence decay
     // in ORDER BY. SQLite's built-in math functions require a special compile flag
     // that better-sqlite3 does not enable by default.
@@ -1120,7 +1136,7 @@ export class Database {
     }
     const fresh = new BetterSqlite3(this.dbPath, { readonly: true })
     try {
-      fresh.pragma('busy_timeout = 5000')
+      fresh.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`)
       const rows = fresh.pragma('integrity_check') as Array<{ integrity_check: string }>
       return rows.map(r => r.integrity_check)
     } finally {
@@ -1748,7 +1764,7 @@ export class Database {
 
   /** 搜尋 session 標題 / 標籤 / 檔案路徑 / 摘要 / 意圖 */
   searchSessions(query: string, projectId?: string | null, offset = 0, limit = Database.SEARCH_PAGE_SIZE, options?: SearchOptions): SessionSearchPage {
-    limit = Math.min(limit, 100)
+    limit = Math.min(limit, MAX_SESSION_SEARCH_ROWS)
     const rawQuery = query
     query = Database.fts5QuoteIfNeeded(query)
     try {
@@ -2156,7 +2172,7 @@ export class Database {
     const q = Database.fts5QuoteOrJoin(query)
     if (!q) return []
     try {
-      const cappedLimit = Math.min(limit, 100)
+      const cappedLimit = Math.min(limit, MAX_MEMORY_LOOKUP_ROWS)
       const rows = projectId
         ? this.db.prepare(`
             SELECT m.id, m.session_id, m.message_id, m.content, m.type, m.confidence, m.key, m.created_at
@@ -2263,7 +2279,7 @@ export class Database {
     limit: number,
     fallbackKeyword?: string,
   ): Memory[] {
-    const cappedLimit = Math.min(Math.max(limit, 1), 50)
+    const cappedLimit = Math.min(Math.max(limit, 1), MAX_STARTUP_ROWS)
     const collected: Memory[] = []
     const seen = new Set<number>()
 
@@ -2440,7 +2456,7 @@ export class Database {
    *  memory costs context permanently (anthropics/claude-code#40216). */
   getMemoriesByTopicRelevance(projectId: string, topicKeys: string[], limit: number): Memory[] {
     if (topicKeys.length === 0) return []
-    const cappedLimit = Math.min(limit, 50)
+    const cappedLimit = Math.min(limit, MAX_PROMPT_CANDIDATE_ROWS)
     const placeholders = topicKeys.map(() => '?').join(',')
     const rows = this.db.prepare(`
       WITH scoped AS (
@@ -2763,7 +2779,7 @@ export class Database {
 
   getMemoriesByTopics(projectId: string, topicKeys: string[], limit: number): Memory[] {
     if (topicKeys.length === 0) return []
-    const cappedLimit = Math.min(limit, 100)
+    const cappedLimit = Math.min(limit, MAX_MEMORY_LOOKUP_ROWS)
     const placeholders = topicKeys.map(() => '?').join(',')
     const rows = this.db.prepare(`
       SELECT DISTINCT m.id, m.session_id, m.message_id, m.content, m.type, m.confidence, m.key, m.created_at

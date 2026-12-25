@@ -16,18 +16,19 @@
 //   pnpm tsx scripts/backfill-memory-topics.ts --rebuild
 //   pnpm tsx scripts/backfill-memory-topics.ts --db <path>
 //
+// Without --db: $CCRECALL_DB_PATH, else ~/.ccrecall/ccrecall.db.
+//
 // After a --rebuild, run rebuildKnowledgeMap for each affected project so the
 // knowledge_map aggregate reflects the new topic keys.
 
-import path from 'node:path'
-import os from 'node:os'
 import { Database } from '../src/core/database.js'
+import { resolveDbPath } from '../src/core/defaults.js'
 import { extractTopicsFromContent } from '../src/core/topic-extractor.js'
 
 const argv = process.argv
 const dbPath = argv.includes('--db')
   ? argv[argv.indexOf('--db') + 1]
-  : path.join(os.homedir(), '.ccrecall', 'ccrecall.db')
+  : resolveDbPath()
 const rebuild = argv.includes('--rebuild')
 const dryRun = argv.includes('--dry-run')
 

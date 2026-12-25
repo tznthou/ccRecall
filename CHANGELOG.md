@@ -126,6 +126,11 @@ more like an iteration counter than a strict SemVer major).
   yet.** The link was replaced by a regular file. The settings are now written
   to the file it points to. If that file can't be created, for example because
   its folder is missing, you get an error and nothing is changed.
+- **Two maintenance scripts now follow `CCRECALL_DB_PATH`.**
+  `scripts/backfill-memory-topics.ts` and `scripts/recall-hit-rate-report.ts`
+  always opened `~/.ccrecall/ccrecall.db` unless you passed `--db`. If you had
+  moved your database, the first updated the wrong one and the second reported on
+  it. `--db` still wins, and nothing changes if the variable is not set.
 
 ## [0.12.0] — 2026-12-13
 

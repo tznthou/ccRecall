@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Database } from './database.js'
 import type { MemoryService } from './memory-service.js'
-import { CompressionPipeline, type CompressionStats } from './compression.js'
+import { CompressionPipeline, DEFAULT_COMPRESSION_BATCH_SIZE, type CompressionStats } from './compression.js'
 import { scrubErrorMessage } from './log-safe.js'
 
 /**
@@ -15,12 +15,11 @@ import { scrubErrorMessage } from './log-safe.js'
  */
 
 const DEFAULT_INTERVAL_MS = 5 * 60 * 1000
-const DEFAULT_BATCH_SIZE = 50
 
 export interface MaintenanceOptions {
   /** Interval between scheduled ticks. Default 5 min. */
   intervalMs?: number
-  /** Memories scanned per tick. Default 50. */
+  /** Memories scanned per tick. Default DEFAULT_COMPRESSION_BATCH_SIZE. */
   batchSize?: number
 }
 
@@ -38,7 +37,7 @@ export class MaintenanceCoordinator {
   ) {
     this.compression = new CompressionPipeline(db, svc)
     this.intervalMs = opts.intervalMs ?? DEFAULT_INTERVAL_MS
-    this.batchSize = opts.batchSize ?? DEFAULT_BATCH_SIZE
+    this.batchSize = opts.batchSize ?? DEFAULT_COMPRESSION_BATCH_SIZE
   }
 
   isRunning(): boolean {
