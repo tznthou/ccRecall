@@ -70,6 +70,22 @@ function isLoopbackOrigin(origin: string | undefined): boolean {
   }
 }
 
+/** Answers 403 and returns true when the request comes from another origin. */
+function rejectCrossOrigin(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+  if (isLoopbackOrigin(req.headers.origin)) return false
+  sendJson(res, 403, { error: 'cross-origin requests forbidden' })
+  return true
+}
+
+/** Query parameter as a whole number of at least 1. Anything else, including an
+ *  absent parameter, gives the fallback. */
+function positiveIntParam<T extends number | null>(
+  params: URLSearchParams, name: string, fallback: T,
+): number | T {
+  const n = parseInt(params.get(name) ?? '', 10)
+  return Number.isNaN(n) || n < 1 ? fallback : n
+}
+
 function memorySource(m: Memory): string {
   if (m.sessionId && m.messageId) return `${m.sessionId}:msg:${m.messageId}`
   if (m.sessionId) return `${m.sessionId}:session`
@@ -163,10 +179,7 @@ export function createRequestHandler(
 
     // GET /session/last?cwd=... — most recent session for a project (extraction wrapper)
     if (req.method === 'GET' && path === '/session/last') {
-      if (!isLoopbackOrigin(req.headers.origin)) {
-        sendJson(res, 403, { error: 'cross-origin requests forbidden' })
-        return
-      }
+      if (rejectCrossOrigin(req, res)) return
       const cwd = url.searchParams.get('cwd')
       if (!cwd) {
         sendJson(res, 400, { error: 'cwd query parameter required' })
@@ -223,21 +236,11 @@ export function createRequestHandler(
       // Phase 4c touch made this a stateful endpoint (access_count / last_accessed).
       // Apply the same origin gate as POST so browser prefetches or CSRF from a
       // non-loopback origin cannot poison recall ranking.
-      if (!isLoopbackOrigin(req.headers.origin)) {
-        sendJson(res, 403, { error: 'cross-origin requests forbidden' })
-        return
-      }
+      if (rejectCrossOrigin(req, res)) return
       const q = url.searchParams.get('q') ?? ''
-      const rawLimit = parseInt(url.searchParams.get('limit') ?? '5', 10)
-      const limit = Number.isNaN(rawLimit) || rawLimit < 1 ? 5 : rawLimit
+      const limit = positiveIntParam(url.searchParams, 'limit', 5)
       const project = url.searchParams.get('project')
-      const rawMaxTokens = url.searchParams.get('maxTokens')
-      const maxTokens = rawMaxTokens === null
-        ? null
-        : (() => {
-            const n = parseInt(rawMaxTokens, 10)
-            return Number.isNaN(n) || n < 1 ? null : n
-          })()
+      const maxTokens = positiveIntParam(url.searchParams, 'maxTokens', null)
 
       if (!q) {
         sendJson(res, 200, { memories: [], totalTokenEstimate: 0, droppedCount: 0, truncated: false, query: q, limit })
@@ -295,10 +298,7 @@ export function createRequestHandler(
     // permanent context weight, so repeats are suppressed per session and the
     // session as a whole is capped.
     if (req.method === 'GET' && path === '/memory/prompt') {
-      if (!isLoopbackOrigin(req.headers.origin)) {
-        sendJson(res, 403, { error: 'cross-origin requests forbidden' })
-        return
-      }
+      if (rejectCrossOrigin(req, res)) return
       const project = url.searchParams.get('project')
       if (!project) {
         sendJson(res, 400, { error: 'project is required' })
@@ -306,19 +306,15 @@ export function createRequestHandler(
       }
       const q = (url.searchParams.get('q') ?? '').trim()
       const sessionId = url.searchParams.get('sessionId') || null
-      const rawLimit = parseInt(url.searchParams.get('limit') ?? '', 10)
-      const limit = Number.isNaN(rawLimit) || rawLimit < 1
-        ? PROMPT_RECALL_DEFAULT_LIMIT
-        : Math.min(rawLimit, 5)
-      const rawMaxTokens = parseInt(url.searchParams.get('maxTokens') ?? '', 10)
+      const limit = Math.min(positiveIntParam(url.searchParams, 'limit', PROMPT_RECALL_DEFAULT_LIMIT), 5)
       // Clamped at both ends, unlike /memory/startup: every budget in this
       // handler exists to bound a cost that persists for the rest of the
       // session, so a caller must not be able to opt out of one by asking for
       // more. The ceiling is the whole SessionStart budget — a single
       // mid-conversation nudge should never outweigh the session's opening.
-      const maxTokens = Number.isNaN(rawMaxTokens) || rawMaxTokens < 1
-        ? PROMPT_RECALL_MAX_TOKENS
-        : Math.min(rawMaxTokens, DEFAULT_MAX_TOKENS)
+      const maxTokens = Math.min(
+        positiveIntParam(url.searchParams, 'maxTokens', PROMPT_RECALL_MAX_TOKENS), DEFAULT_MAX_TOKENS,
+      )
 
       const empty = (throttled: boolean) => sendJson(res, 200, {
         memories: [], emittedIds: [], droppedCount: 0, throttled, project,
@@ -385,23 +381,14 @@ export function createRequestHandler(
     // fallback (see getStartupMemories), closes the keyword echo chamber (see
     // memory #119 / pi-plan 2026-05-13).
     if (req.method === 'GET' && path === '/memory/startup') {
-      if (!isLoopbackOrigin(req.headers.origin)) {
-        sendJson(res, 403, { error: 'cross-origin requests forbidden' })
-        return
-      }
+      if (rejectCrossOrigin(req, res)) return
       const project = url.searchParams.get('project')
       if (!project) {
         sendJson(res, 400, { error: 'project is required' })
         return
       }
-      const rawLimit = parseInt(url.searchParams.get('limit') ?? '5', 10)
-      const limit = Number.isNaN(rawLimit) || rawLimit < 1 ? 5 : rawLimit
-      const rawMaxTokens = url.searchParams.get('maxTokens')
-      const maxTokens = (() => {
-        if (rawMaxTokens === null) return DEFAULT_MAX_TOKENS
-        const n = parseInt(rawMaxTokens, 10)
-        return Number.isNaN(n) || n < 1 ? DEFAULT_MAX_TOKENS : n
-      })()
+      const limit = positiveIntParam(url.searchParams, 'limit', 5)
+      const maxTokens = positiveIntParam(url.searchParams, 'maxTokens', DEFAULT_MAX_TOKENS)
       const fallback = url.searchParams.get('q') ?? undefined
       const sessionId = url.searchParams.get('sessionId') || null
 
@@ -440,10 +427,7 @@ export function createRequestHandler(
 
     // POST /session/end
     if (req.method === 'POST' && path === '/session/end') {
-      if (!isLoopbackOrigin(req.headers.origin)) {
-        sendJson(res, 403, { error: 'cross-origin requests forbidden' })
-        return
-      }
+      if (rejectCrossOrigin(req, res)) return
       const body = await parseJsonBody(req, res)
       if (!body.ok) return
       const v = validateSessionEndBody(body.parsed)
