@@ -5,6 +5,7 @@ import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { mkdir, writeFile, rm, realpath, lstat, readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
+import { DEFAULT_PORT } from '../core/defaults.js'
 
 /**
  * macOS launchd installer for ccRecall.
@@ -15,7 +16,6 @@ import { fileURLToPath } from 'node:url'
  */
 
 const LABEL = 'com.tznthou.ccrecall'
-const DEFAULT_PORT = 7749
 
 export interface DaemonPaths {
   launchAgentsDir: string

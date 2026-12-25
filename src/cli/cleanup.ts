@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import path from 'node:path'
-import os from 'node:os'
 import readline from 'node:readline/promises'
 import { Database } from '../core/database.js'
+import { resolveDbPath } from '../core/defaults.js'
 import { runIndexer } from '../core/indexer.js'
 
 export interface CleanupOptions {
@@ -100,7 +99,7 @@ export async function runCleanupCli(args: string[]): Promise<number> {
   }
   const yes = args.includes('--yes')
   const reconcile = args.includes('--reconcile')
-  const dbPath = process.env.CCRECALL_DB_PATH ?? path.join(os.homedir(), '.ccrecall', 'ccrecall.db')
+  const dbPath = resolveDbPath()
   const db = new Database(dbPath)
   try {
     await cleanupOrphans(db, { yes, reconcile })

@@ -378,6 +378,7 @@ ccRecall/
 │   │   ├── memory-service.ts     # Memory lifecycle (touch / delete / update)
 │   │   ├── compression.ts        # L0→L1→L2→delete state machine
 │   │   ├── compression-thresholds.ts  # When a memory is compressed or deleted
+│   │   ├── defaults.ts           # Default port and database path
 │   │   ├── maintenance-coordinator.ts  # Background compression tick
 │   │   ├── integrity-monitor.ts  # Periodic PRAGMA integrity_check
 │   │   ├── watcher.ts            # chokidar JSONL watcher (Phase 4e)

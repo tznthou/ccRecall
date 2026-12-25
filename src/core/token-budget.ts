@@ -21,6 +21,10 @@ export const DEFAULT_PER_ROW_CHAR_CAP = 150
 
 const CJK_REGEX = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 
+/** Price of one non-CJK character. approximateTokens and charsWithin must use
+ *  the same one, or trimming aims at a different size than the budget charges. */
+const NON_CJK_TOKENS_PER_CHAR = 0.3
+
 /**
  * Conservative token estimate without a real tokenizer.
  * CJK chars at 1.0 (close to Claude tokenizer for Traditional Chinese),
@@ -34,7 +38,7 @@ export function approximateTokens(text: string): number {
     if (CJK_REGEX.test(ch)) cjk++
     else other++
   }
-  return Math.ceil(cjk + other * 0.3)
+  return Math.ceil(cjk + other * NON_CJK_TOKENS_PER_CHAR)
 }
 
 const ELLIPSIS = '…'
@@ -97,7 +101,7 @@ function charsWithin(text: string, budget: number): number {
   let used = 0
   let count = 0
   for (const ch of text) {
-    used += CJK_REGEX.test(ch) ? 1 : 0.3
+    used += CJK_REGEX.test(ch) ? 1 : NON_CJK_TOKENS_PER_CHAR
     if (Math.ceil(used) > budget) break
     count++
   }

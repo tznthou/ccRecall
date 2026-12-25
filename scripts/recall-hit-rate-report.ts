@@ -6,11 +6,14 @@
 // Usage:
 //   pnpm tsx scripts/recall-hit-rate-report.ts
 //   pnpm tsx scripts/recall-hit-rate-report.ts --log <path> --db <path> --json
+//
+// Without --db: $CCRECALL_DB_PATH, else ~/.ccrecall/ccrecall.db.
 
 import { readFileSync, existsSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import BetterSqlite3 from 'better-sqlite3'
+import { resolveDbPath } from '../src/core/defaults.js'
 import {
   analyzeRecallTelemetry,
   formatRecallHitRateReport,
@@ -26,7 +29,7 @@ interface CliArgs {
 function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
     logPath: path.join(os.homedir(), '.ccrecall', 'recall-query.log.jsonl'),
-    dbPath: path.join(os.homedir(), '.ccrecall', 'ccrecall.db'),
+    dbPath: resolveDbPath(),
     json: false,
   }
   for (let i = 0; i < argv.length; i++) {

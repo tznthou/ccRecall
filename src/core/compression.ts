@@ -38,7 +38,8 @@ const {
 const L1_TRUNCATE = 150
 const L2_TRUNCATE = 80
 
-const DEFAULT_BATCH_SIZE = 50
+/** Memories scanned per run when the caller does not say. */
+export const DEFAULT_COMPRESSION_BATCH_SIZE = 50
 
 export type CompressionAction =
   | { kind: 'skip'; reason: string }
@@ -110,7 +111,7 @@ export class CompressionPipeline {
    *  advancing L0→L1→L2→delete across consecutive passes keeps any single tick
    *  bounded and avoids starving MCP queries under WAL. */
   runOnce(opts: CompressionOptions = {}): CompressionStats {
-    const batchSize = opts.batchSize ?? DEFAULT_BATCH_SIZE
+    const batchSize = opts.batchSize ?? DEFAULT_COMPRESSION_BATCH_SIZE
     const stats: CompressionStats = {
       scanned: 0, compressed: 0, deleted: 0, skipped: 0, errors: 0,
     }

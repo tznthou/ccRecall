@@ -368,6 +368,7 @@ ccRecall/
 │   │   ├── memory-service.ts         # 記憶生命週期(touch / delete / update)
 │   │   ├── compression.ts            # L0→L1→L2→delete 狀態機
 │   │   ├── compression-thresholds.ts # 記憶何時壓縮、何時刪除的門檻
+│   │   ├── defaults.ts               # 預設 port 與資料庫路徑
 │   │   ├── maintenance-coordinator.ts # 背景壓縮 tick
 │   │   ├── integrity-monitor.ts      # 定期跑 PRAGMA integrity_check
 │   │   ├── watcher.ts                # chokidar JSONL watcher(Phase 4e)
