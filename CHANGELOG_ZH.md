@@ -833,7 +833,8 @@ extraction 失敗現形。
 純英文使用者無需任何動作，升級即完成。
 
 新的 CJK 抽取器只影響**升級後**寫入的記憶。要為既有記憶補上 CJK topics，
-升級 `npm install -g` 後跑一次：
+升級後跑一次下面的指令。這一節的兩個指令在裝好的 npm 套件裡都跑不起來：
+請 clone 這個 repo，切到你安裝的版本，跑過 `pnpm install` 再執行。
 
 ```sh
 pnpm tsx scripts/backfill-memory-topics.ts
