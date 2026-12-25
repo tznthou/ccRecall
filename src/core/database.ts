@@ -193,6 +193,21 @@ const snapshotParams = (s: MemorySnapshot) => [s.content, s.compressionLevel, s.
 /** A memory found by key, with what the reader needs to judge it. */
 export type KeyedMemory = Memory & { projectId: string | null; compressed: boolean }
 
+/** The columns of MemoryRow, for every query whose rows go through mapMemoryRow.
+ *  MEMORY_COLUMNS_M is the same list for queries that alias memories as `m`. */
+const MEMORY_COLUMN_NAMES = ['id', 'session_id', 'message_id', 'content', 'type', 'confidence', 'key', 'created_at']
+const MEMORY_COLUMNS = MEMORY_COLUMN_NAMES.join(', ')
+const MEMORY_COLUMNS_M = MEMORY_COLUMN_NAMES.map(c => `m.${c}`).join(', ')
+
+/** Memories a project may see: its own plus global ones. A session-backed memory
+ *  belongs to its session's project, so one whose session row is gone matches no
+ *  project. Expects memories as `m` LEFT JOINed to sessions as `s`; both `?` bind
+ *  the project id. The topic queries use a different rule (no global memories). */
+const MEMORY_IN_PROJECT = `(
+              (m.session_id IS NOT NULL AND s.project_id = ?) OR
+              (m.session_id IS NULL AND (m.project_id = ? OR m.project_id IS NULL))
+            )`
+
 function mapMemoryRow(r: MemoryRow): Memory {
   return {
     id: r.id,
@@ -2128,7 +2143,7 @@ export class Database {
    *  be served in place of the current content. */
   getMemoriesByKey(key: string, projectId: string, limit: number): KeyedMemory[] {
     const rows = this.db.prepare(`
-      SELECT id, session_id, message_id, content, type, confidence, key, created_at, project_id,
+      SELECT ${MEMORY_COLUMNS}, project_id,
              compression_level, original_content
       FROM memories
       WHERE key = ?
@@ -2159,20 +2174,17 @@ export class Database {
       const cappedLimit = Math.min(limit, 100)
       const rows = projectId
         ? this.db.prepare(`
-            SELECT m.id, m.session_id, m.message_id, m.content, m.type, m.confidence, m.key, m.created_at
+            SELECT ${MEMORY_COLUMNS_M}
             FROM memories_fts
             JOIN memories m ON m.id = memories_fts.rowid
             LEFT JOIN sessions s ON m.session_id = s.id
             WHERE memories_fts MATCH ?
-              AND (
-                (m.session_id IS NOT NULL AND s.project_id = ?) OR
-                (m.session_id IS NULL AND (m.project_id = ? OR m.project_id IS NULL))
-              )
+              AND ${MEMORY_IN_PROJECT}
             ORDER BY (-rank) * sqrt(MAX(0.001, ${Database.EFFECTIVE_CONFIDENCE})) DESC, m.id DESC
             LIMIT ?
           `).all(q, projectId, projectId, cappedLimit)
         : this.db.prepare(`
-            SELECT m.id, m.session_id, m.message_id, m.content, m.type, m.confidence, m.key, m.created_at
+            SELECT ${MEMORY_COLUMNS_M}
             FROM memories_fts
             JOIN memories m ON m.id = memories_fts.rowid
             WHERE memories_fts MATCH ?
@@ -2212,19 +2224,16 @@ export class Database {
     try {
       const rows = projectId
         ? this.db.prepare(`
-            SELECT m.id, m.session_id, m.message_id, m.content, m.type, m.confidence, m.key, m.created_at
+            SELECT ${MEMORY_COLUMNS_M}
             FROM memories m
             LEFT JOIN sessions s ON m.session_id = s.id
             WHERE ${where}
-              AND (
-                (m.session_id IS NOT NULL AND s.project_id = ?) OR
-                (m.session_id IS NULL AND (m.project_id = ? OR m.project_id IS NULL))
-              )
+              AND ${MEMORY_IN_PROJECT}
             ORDER BY ${Database.EFFECTIVE_CONFIDENCE} DESC, m.created_at DESC, m.id DESC
             LIMIT ?
           `).all(...patterns, projectId, projectId, limit)
         : this.db.prepare(`
-            SELECT m.id, m.session_id, m.message_id, m.content, m.type, m.confidence, m.key, m.created_at
+            SELECT ${MEMORY_COLUMNS_M}
             FROM memories m
             WHERE ${where}
             ORDER BY ${Database.EFFECTIVE_CONFIDENCE} DESC, m.created_at DESC, m.id DESC
@@ -2297,8 +2306,7 @@ export class Database {
       const tier0Limit = Math.min(3, cappedLimit)
       const tier0Rows = this.db.prepare(`
         WITH pool AS (
-          SELECT m.id, m.session_id, m.message_id, m.content, m.type,
-                 m.confidence, m.key, m.created_at,
+          SELECT ${MEMORY_COLUMNS_M},
                  COUNT(mt.topic_key) * 1.0 / (
                    SELECT COUNT(*) FROM memory_topics mt2 WHERE mt2.memory_id = m.id
                  ) AS match_ratio
@@ -2314,7 +2322,7 @@ export class Database {
           SELECT *, ROW_NUMBER() OVER (ORDER BY match_ratio DESC, id DESC) AS relevance_rank
           FROM pool
         )
-        SELECT id, session_id, message_id, content, type, confidence, key, created_at
+        SELECT ${MEMORY_COLUMNS}
         FROM banded
         ORDER BY CASE WHEN match_ratio >= ${Database.TIER0_RELEVANCE_RATIO}
                         OR relevance_rank <= ${Database.TIER0_RELEVANCE_MIN_POOL}
@@ -2332,15 +2340,12 @@ export class Database {
       if (collected.length < cappedLimit) {
         const tier1Limit = cappedLimit - collected.length
         const tier1Rows = this.db.prepare(`
-          SELECT m.id, m.session_id, m.message_id, m.content, m.type, m.confidence, m.key, m.created_at
+          SELECT ${MEMORY_COLUMNS_M}
           FROM memories m
           LEFT JOIN sessions s ON m.session_id = s.id
           WHERE (m.access_count = 0 OR m.last_accessed IS NULL)
             AND m.type != 'query'
-            AND (
-              (m.session_id IS NOT NULL AND s.project_id = ?) OR
-              (m.session_id IS NULL AND (m.project_id = ? OR m.project_id IS NULL))
-            )
+            AND ${MEMORY_IN_PROJECT}
           ORDER BY m.created_at DESC
           LIMIT ?
         `).all(projectId, projectId, tier1Limit) as MemoryRow[]
@@ -2355,13 +2360,10 @@ export class Database {
           ? `AND m.id NOT IN (${excludeIds.map(() => '?').join(',')})`
           : ''
         const tier2Rows = this.db.prepare(`
-          SELECT m.id, m.session_id, m.message_id, m.content, m.type, m.confidence, m.key, m.created_at
+          SELECT ${MEMORY_COLUMNS_M}
           FROM memories m
           LEFT JOIN sessions s ON m.session_id = s.id
-          WHERE (
-              (m.session_id IS NOT NULL AND s.project_id = ?) OR
-              (m.session_id IS NULL AND (m.project_id = ? OR m.project_id IS NULL))
-            )
+          WHERE ${MEMORY_IN_PROJECT}
             ${excludeClause}
           ORDER BY ${Database.EFFECTIVE_CONFIDENCE} DESC, m.created_at DESC, m.id DESC
           LIMIT ?
@@ -2461,8 +2463,7 @@ export class Database {
           (SELECT COUNT(*) FROM scoped) * ${Database.PROMPT_TOPIC_MAX_SHARE}
         )
       )
-      SELECT m.id, m.session_id, m.message_id, m.content, m.type,
-             m.confidence, m.key, m.created_at,
+      SELECT ${MEMORY_COLUMNS_M},
              SUM(1.0 / df.n)
                / SQRT(MAX(1, (SELECT COUNT(*) FROM memory_topics x WHERE x.memory_id = m.id)))
                AS relevance
@@ -2621,6 +2622,19 @@ export class Database {
     ).run().changes
   }
 
+  /** Which project a memory's topics are filed under: its session's, else the one
+   *  stored on the memory, else '' (global). Not the rule writeMemory uses for the
+   *  memory itself, where a missing session means no project at all. */
+  private topicProjectResolver(): (row: { session_id: string | null; project_id: string | null }) => string {
+    const sessStmt = this.db.prepare('SELECT project_id FROM sessions WHERE id = ?')
+    return (row) => {
+      const sess = row.session_id
+        ? sessStmt.get(row.session_id) as { project_id: string } | undefined
+        : undefined
+      return sess?.project_id ?? row.project_id ?? ''
+    }
+  }
+
   backfillMemoryTopics(extractTopics: (content: string) => string[]): number {
     const rows = this.db.prepare(`
       SELECT m.id, m.content, m.session_id, m.project_id
@@ -2628,7 +2642,7 @@ export class Database {
       WHERE m.id NOT IN (SELECT DISTINCT memory_id FROM memory_topics)
     `).all() as Array<{ id: number; content: string; session_id: string | null; project_id: string | null }>
 
-    const sessStmt = this.db.prepare('SELECT project_id FROM sessions WHERE id = ?')
+    const topicProjectOf = this.topicProjectResolver()
     let count = 0
 
     const run = this.db.transaction(() => {
@@ -2636,13 +2650,7 @@ export class Database {
         const topics = extractTopics(row.content)
         if (topics.length === 0) continue
 
-        let projectId: string
-        if (row.session_id) {
-          const sess = sessStmt.get(row.session_id) as { project_id: string } | undefined
-          projectId = sess?.project_id ?? row.project_id ?? ''
-        } else {
-          projectId = row.project_id ?? ''
-        }
+        const projectId = topicProjectOf(row)
 
         this.saveMemoryTopics(row.id, projectId, topics)
         count++
@@ -2669,7 +2677,7 @@ export class Database {
       FROM memories m
     `).all() as Array<{ id: number; content: string; session_id: string | null; project_id: string | null }>
 
-    const sessStmt = this.db.prepare('SELECT project_id FROM sessions WHERE id = ?')
+    const topicProjectOf = this.topicProjectResolver()
     const existingStmt = this.db.prepare(
       'SELECT topic_key FROM memory_topics WHERE memory_id = ? ORDER BY topic_key',
     )
@@ -2692,13 +2700,7 @@ export class Database {
       const existing = (existingStmt.all(row.id) as Array<{ topic_key: string }>).map(r => r.topic_key)
       if (existing.length === next.length && existing.every((t, i) => t === next[i])) continue
 
-      let projectId: string
-      if (row.session_id) {
-        const sess = sessStmt.get(row.session_id) as { project_id: string } | undefined
-        projectId = sess?.project_id ?? row.project_id ?? ''
-      } else {
-        projectId = row.project_id ?? ''
-      }
+      const projectId = topicProjectOf(row)
 
       changed++
       // saveMemoryTopics deletes then reinserts, so this memory's row count
@@ -2766,7 +2768,7 @@ export class Database {
     const cappedLimit = Math.min(limit, 100)
     const placeholders = topicKeys.map(() => '?').join(',')
     const rows = this.db.prepare(`
-      SELECT DISTINCT m.id, m.session_id, m.message_id, m.content, m.type, m.confidence, m.key, m.created_at
+      SELECT DISTINCT ${MEMORY_COLUMNS_M}
       FROM memory_topics mt
       JOIN memories m ON m.id = mt.memory_id
       LEFT JOIN sessions s ON s.id = m.session_id
