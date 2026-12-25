@@ -53,6 +53,10 @@ more like an iteration counter than a strict SemVer major).
     gone. `MessageInput` keeps only the three fields that indexing reads: `uuid`,
     `inputTokens` and `outputTokens`. The indexer's progress type no longer lists
     `'parsing'`, a phase it never reported.
+- **Two scripts that never ran from the npm package.**
+  `scripts/backfill-memory-topics.ts` and `scripts/recall-hit-rate-report.ts`
+  need the TypeScript source and `tsx`, and the package includes neither. They
+  are still in the repository: run them in a clone, after `pnpm install`.
 
 ### Fixed
 
@@ -1203,7 +1207,10 @@ makes a long-standing extraction failure visible.
 or Korean hanja). English-only users need no action — the upgrade is seamless.
 
 The new CJK-aware extractor only affects memories written **after** upgrading.
-To backfill CJK topics for existing memories, run once after `npm install -g`:
+To backfill CJK topics for existing memories, run this once after upgrading.
+Neither command below works from the installed npm package: run them in a clone
+of this repository, checked out at the version you installed, after
+`pnpm install`.
 
 ```sh
 pnpm tsx scripts/backfill-memory-topics.ts
