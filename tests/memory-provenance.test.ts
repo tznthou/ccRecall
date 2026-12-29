@@ -75,6 +75,10 @@ function idsOf(memoryId: number): { session_id: string | null; message_id: strin
   )[0]
 }
 
+function contentOf(memoryId: number): string {
+  return db.rawAll<{ content: string }>(`SELECT content FROM memories WHERE id = ${memoryId}`)[0].content
+}
+
 function savedId(text: string): number {
   const m = text.match(/Saved memory #(\d+)/)
   if (!m) throw new Error(`no memory id in result: ${text}`)
@@ -243,7 +247,7 @@ describe('recall_save: message provenance', () => {
       [SESSION_A, UUID_A1],
       [SESSION_B, UUID_B1],
     ]) {
-      recallSaveHandler(db, {
+      const res = recallSaveHandler(db, {
         content: 'Extraction rewrite, should not land.',
         type: 'discovery',
         sessionId,
@@ -251,11 +255,10 @@ describe('recall_save: message provenance', () => {
         key: 'shared-key',
         origin: 'agent-inferred',
       })
+      expect(savedId(res.content[0].text)).toBe(id)
       expect(idsOf(id)).toEqual({ session_id: SESSION_A, message_id: null })
     }
-    expect(db.rawAll<{ content: string }>(
-      `SELECT content FROM memories WHERE id = ${id}`,
-    )[0].content).toBe('Hand-written original.')
+    expect(contentOf(id)).toBe('Hand-written original.')
   })
 
   // A session and a message from different conversations point nowhere.
@@ -267,15 +270,34 @@ describe('recall_save: message provenance', () => {
     ['no session, a message', null, UUID_B1, SESSION_A, UUID_A1],
     ['neither', null, null, SESSION_A, UUID_A1],
   ])('keeps session and message together when extraction overwrites with %s', (_, sessionId, messageId, session, message) => {
-    db.saveMemory({
+    const id = db.saveMemory({
       content: 'v1', type: 'decision', key: 'k', projectId: PROJECT, origin: 'agent-inferred',
       sessionId: SESSION_A, messageId: UUID_A1,
     })
-    const id = db.saveMemory({
+    expect(db.saveMemory({
       content: 'v2', type: 'decision', key: 'k', projectId: PROJECT, origin: 'agent-inferred',
       sessionId, messageId,
-    })
+    })).toBe(id)
+    expect(contentOf(id)).toBe('v2')
     expect(idsOf(id)).toEqual({ session_id: session, message_id: message })
+  })
+
+  it.each([
+    ['the same session', SESSION_B],
+    ['no session', null],
+  ])('drops a message an older version paired with the wrong session, when overwritten from %s', (_, sessionId) => {
+    // Filling in one id at a time used to leave rows like this one.
+    const id = db.saveMemory({
+      content: 'v1', type: 'decision', key: 'k', projectId: PROJECT, origin: 'agent-inferred',
+      sessionId: SESSION_B, messageId: UUID_A1,
+    })
+    expect(idsOf(id)).toEqual({ session_id: SESSION_B, message_id: UUID_A1 })
+    db.saveMemory({
+      content: 'v2', type: 'decision', key: 'k', projectId: PROJECT, origin: 'agent-inferred',
+      sessionId, messageId: null,
+    })
+    expect(contentOf(id)).toBe('v2')
+    expect(idsOf(id)).toEqual({ session_id: SESSION_B, message_id: null })
   })
 
   it('drops the old session and message when a hand-written save names none', () => {

@@ -207,7 +207,8 @@ describe('saveMemory upsert guard', () => {
 
   it('a blocked write from a session not indexed yet does not hide a global memory', () => {
     // Its project is unknown, so its key lands on the global row. With that
-    // session on the row, the memory belonged to no project and was never found.
+    // session on the row, the memory belonged to no project, so a search from
+    // inside any project missed it.
     db.saveMemory(mem({ content: 'global zebra rule', key: 'k', origin: 'explicit' }))
     db.saveMemory(mem({
       content: 'blocked', key: 'k', sessionId: 'not-indexed', origin: 'agent-inferred',
@@ -219,7 +220,7 @@ describe('saveMemory upsert guard', () => {
   it.each([
     ['a blocked extraction reused its key', 'explicit', 'agent-inferred'],
     ['it corrected an extracted memory', 'agent-inferred', 'explicit'],
-  ] as const)('a memory saved by hand is never auto-deleted, even after %s', (_, first, second) => {
+  ] as const)('a memory saved by hand without a session is not auto-deleted, even after %s', (_, first, second) => {
     db.rawExec("INSERT INTO projects (id, display_name) VALUES ('p', 'p')")
     db.rawExec(`INSERT INTO sessions (id, project_id, file_path) VALUES ('s1', 'p', '/tmp/s1.jsonl')`)
     const save = (origin: 'explicit' | 'agent-inferred') => db.saveMemory(mem({
@@ -229,11 +230,15 @@ describe('saveMemory upsert guard', () => {
     const id = save(first)
     save(second)
     expect(row(id).origin).toBe('explicit')
+    const extracted = db.saveMemory(mem({
+      content: 'extracted', key: 'other', sessionId: 's1', origin: 'agent-inferred',
+    }))
     db.rawExec(`UPDATE memories SET compression_level = 2, access_count = 0,
-      created_at = datetime('now', '-400 days') WHERE id = ${id}`)
+      created_at = datetime('now', '-400 days')`)
 
     new CompressionPipeline(db, new MemoryService(db)).runOnce()
     expect(row(id)?.content).toBe('my own rule')
+    expect(row(extracted)).toBeUndefined() // the run did delete what it may
   })
 
   it('keys are still scoped per project — the guard does not leak across them', () => {

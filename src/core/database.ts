@@ -2025,9 +2025,9 @@ export class Database {
     // session. A deferred transaction would start with a SELECT in writeMemory,
     // and SQLite does not run the busy handler when a read transaction upgrades
     // to a write, so the save failed with SQLITE_BUSY in 0 ms and busy_timeout
-    // never applied. Every branch writes anyway, so taking the write lock up
-    // front costs nothing — and it is what actually closes the TOCTOU window
-    // between looking a key up and replacing its row.
+    // never applied. Only a refused save writes nothing, so taking the write lock
+    // up front costs next to nothing — and it is what actually closes the TOCTOU
+    // window between looking a key up and replacing its row.
     return this.db.transaction(() => this.writeMemory(input).id).immediate()
   }
 
@@ -2113,12 +2113,18 @@ export class Database {
         // The two ids say where the text came from, so they change together: one
         // from each save would pair a session with another session's message. The
         // old pair stays only when this save cites no message and is from the
-        // same session, or is an extraction that names no session.
+        // same session, or is an extraction that names no session. Older versions
+        // did mix the two, so the old message stays only if it is that session's.
         const keepIds = input.sessionId
           ? input.sessionId === existing.session_id && !input.messageId
           : origin === 'agent-inferred' && existing.session_id !== null
         const ids = keepIds
-          ? existing
+          ? {
+              session_id: existing.session_id,
+              message_id: this.hasMessageUuid(existing.message_id, existing.session_id)
+                ? existing.message_id
+                : null,
+            }
           : { session_id: input.sessionId, message_id: input.messageId }
 
         this.db.prepare(`
