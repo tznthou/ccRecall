@@ -205,12 +205,17 @@ unset _ccrecall_src
 #
 # jq builds the JSON so an install path holding a space or a quote stays one
 # string.
+#
+# CCRECALL_SAVE_ORIGIN makes this server file every save as agent-inferred. The
+# prompt asks the model for that too, but it leaves it out now and then, and an
+# unmarked save replaces a memory the user wrote under the same key. It is set
+# here and nowhere else, so an ordinary conversation's server never has it.
 _ccrecall_extract_mcp_config() {
   local server="${CCRECALL_SCRIPT_DIR%/*}/dist/mcp/server.js"
   if [ -f "$server" ]; then
-    jq -nc --arg s "$server" '{mcpServers:{ccrecall:{type:"stdio",command:"node",args:[$s]}}}'
+    jq -nc --arg s "$server" '{mcpServers:{ccrecall:{type:"stdio",command:"node",args:[$s],env:{CCRECALL_SAVE_ORIGIN:"agent-inferred"}}}}'
   else
-    jq -nc '{mcpServers:{ccrecall:{type:"stdio",command:"ccmem-mcp",args:[]}}}'
+    jq -nc '{mcpServers:{ccrecall:{type:"stdio",command:"ccmem-mcp",args:[],env:{CCRECALL_SAVE_ORIGIN:"agent-inferred"}}}}'
   fi
 }
 

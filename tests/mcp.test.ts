@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import BetterSqlite3 from 'better-sqlite3'
 import { Database } from '../src/core/database.js'
 import { MemoryService } from '../src/core/memory-service.js'
 import type { Memory } from '../src/core/types.js'
-import { recallQueryHandler, recallSaveHandler, formatMemories, recallContextHandler } from '../src/mcp/tools.js'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { recallQueryHandler, recallSaveHandler, formatMemories, recallContextHandler, registerTools, parseSaveOrigin } from '../src/mcp/tools.js'
 import { sessionParams } from './fixtures/helpers.js'
 
 describe('MCP recall_query handler', () => {
@@ -391,4 +396,63 @@ describe('MCP recall_context handler', () => {
     const memLines = r.content[0].text.split('\n').filter(l => l.startsWith('- ['))
     expect(memLines.length).toBe(3)
   })
+})
+
+describe('MCP recall_save with an enforced origin', () => {
+  let tmpDir: string
+  let db: Database
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(path.join(os.tmpdir(), 'ccrecall-mcp-origin-'))
+    db = new Database(path.join(tmpDir, 'test.db'))
+  })
+
+  afterEach(() => {
+    db.close()
+    rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  async function save(setting: string | undefined, args: Record<string, unknown>) {
+    const server = new McpServer({ name: 'test', version: '1' })
+    registerTools(server, db, { saveOrigin: parseSaveOrigin(setting) })
+    const client = new Client({ name: 'test', version: '1' })
+    const [a, b] = InMemoryTransport.createLinkedPair()
+    await Promise.all([server.connect(a), client.connect(b)])
+    const res = await client.callTool({
+      name: 'recall_save', arguments: { type: 'decision', key: 'k', projectId: 'proj-a', ...args },
+    })
+    await client.close()
+    expect(res.isError).toBeFalsy()
+    const raw = new BetterSqlite3(path.join(tmpDir, 'test.db'), { readonly: true })
+    const rows = raw.prepare('SELECT content, origin FROM memories').all()
+    raw.close()
+    expect(rows).toHaveLength(1)
+    return rows[0]
+  }
+
+  const ORIGINS = [{}, { origin: 'explicit' }, { origin: 'agent-inferred' }]
+
+  it.each(ORIGINS)('never changes what the user saved by hand, given %j', async (args) => {
+    recallSaveHandler(db, { content: 'by hand', type: 'decision', key: 'k', projectId: 'proj-a' })
+    expect(await save('agent-inferred', { content: 'extracted', ...args })).toEqual({ content: 'by hand', origin: 'explicit' })
+  })
+
+  it.each(ORIGINS)('stores agent-inferred when the key is free, given %j', async (args) => {
+    expect(await save('agent-inferred', { content: 'extracted', ...args })).toEqual({ content: 'extracted', origin: 'agent-inferred' })
+  })
+
+  it('leaves an ordinary conversation as it was', async () => {
+    recallSaveHandler(db, { content: 'by hand', type: 'decision', key: 'k', projectId: 'proj-a' })
+    expect(await save(undefined, { content: 'corrected' })).toEqual({ content: 'corrected', origin: 'explicit' })
+  })
+
+  it.each(['', 'explicit', 'agent_inferred'])('refuses to start on a setting it does not know (%j)', (value) => {
+    expect(() => parseSaveOrigin(value)).toThrow(/CCRECALL_SAVE_ORIGIN/)
+    const r = spawnSync(process.execPath, ['--import', 'tsx', 'src/mcp/server.ts'], {
+      cwd: path.join(__dirname, '..'), encoding: 'utf8', input: '', timeout: 20_000,
+      env: { ...process.env, HOME: tmpDir, CCRECALL_DB_PATH: path.join(tmpDir, 'other.db'), CCRECALL_SAVE_ORIGIN: value },
+    })
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('CCRECALL_SAVE_ORIGIN')
+  }, 25_000)
 })
