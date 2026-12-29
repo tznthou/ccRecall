@@ -166,7 +166,7 @@ alias ccdm='ccrecall-extract'
 
 **Choose the session's permission mode:** the wrapper starts your interactive session with `--dangerously-skip-permissions` unless you add `export CCRECALL_PERMISSION_MODE=auto` (or `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) to your shell profile; it then starts with `--permission-mode` set to that mode. A value that is not a mode falls back to `--dangerously-skip-permissions` with a warning. The extraction run keeps its own restricted permissions either way.
 
-**What extraction costs:** each extraction is a short Sonnet session. On a Claude subscription it counts against your plan's usage like any other session. With an `ANTHROPIC_API_KEY` it is billed, and each run is capped at `CCRECALL_EXTRACT_MAX_BUDGET_USD` (default `0.50`). The runs we measured cost $0.21–0.39 at `high` and $0.64–0.97 at `max`, so raise the cap before choosing `max`.
+**What extraction costs:** each extraction is a short Sonnet session. On a Claude subscription it counts against your plan's usage like any other session. With an `ANTHROPIC_API_KEY` it is billed, and each run is capped at `CCRECALL_EXTRACT_MAX_BUDGET_USD` (default `0.50`). The runs we measured cost $0.21–0.39 at `high` and $0.64–0.97 at `max`, so raise the cap before choosing `max`. Orca chats are sent whole, up to 600,000 bytes, so a long one costs more: one of 457 KB cost $1.07 at `high`. When more than 200,000 bytes are sent, the default cap for that run is `2.00`.
 
 **What gets sent:** the conversation text goes to Claude through Claude Code, without redaction. Tool calls, tool results and thinking are left out. [SECURITY.md](../SECURITY.md#threat-model) has the full list.
 

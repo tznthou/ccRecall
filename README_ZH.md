@@ -7,7 +7,7 @@
 
 [English](README.md)
 
-Claude Code 的本地記憶服務——索引你的對話歷史，按需召回相關 context，注入到未來的 session。核心服務零 API 成本。選配的 post-session extraction 跑在 Sonnet 上：用 Claude 訂閱方案就算進方案用量；用 API key 的話，我們實測每次抽取 0.21–0.39 美元。
+Claude Code 的本地記憶服務——索引你的對話歷史，按需召回相關 context，注入到未來的 session。核心服務零 API 成本。選配的 post-session extraction 跑在 Sonnet 上：用 Claude 訂閱方案就算進方案用量；用 API key 的話，我們實測每次抽取 0.21–0.39 美元。很長的 Orca chat 會更貴，457 KB 的一場是 1.07 美元。
 
 ---
 
