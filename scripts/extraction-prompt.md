@@ -156,4 +156,4 @@ For each memory, call `mcp__ccrecall__recall_save` with:
   ONE single response (parallel tool calls) — never one save per turn. The
   run has a hard turn budget (--max-turns 5); saving serially exhausts it
   and silently drops whatever you had not saved yet. No other output.
-- Do not save more than 5 memories per session.
+- Save at most 5 memories. If this prompt has a "Save limit for this run" section, its number replaces both this one and the "0-5" above.
