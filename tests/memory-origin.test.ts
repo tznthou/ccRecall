@@ -5,6 +5,8 @@ import os from 'node:os'
 import { mkdtemp, rm } from 'node:fs/promises'
 import BetterSqlite3 from 'better-sqlite3'
 import { Database } from '../src/core/database'
+import { CompressionPipeline } from '../src/core/compression'
+import { MemoryService } from '../src/core/memory-service'
 import type { MemoryInput } from '../src/core/database'
 
 /**
@@ -185,25 +187,53 @@ describe('saveMemory upsert guard', () => {
     expect(after.origin).toBe('explicit')
   })
 
-  it('a blocked write still records session provenance it can contribute', () => {
-    // Refusing the content change is not a reason to drop a session id the row
-    // did not have: provenance is additive and the guard is about content.
+  it('a blocked write leaves the whole row alone, session included', () => {
+    // It used to fill in an empty session_id. That named a session the memory
+    // did not come from, and a session is what makes a memory deletable.
     const id = db.saveMemory(mem({
       content: 'kept', key: 'k', projectId: 'p', origin: 'explicit',
     }))
     db.rawExec("INSERT INTO projects (id, display_name) VALUES ('p', 'p')")
     db.rawExec(`INSERT INTO sessions (id, project_id, file_path) VALUES ('s1', 'p', '/tmp/s1.jsonl')`)
+    const before = db.rawAll(`SELECT * FROM memories WHERE id = ${id}`)[0]
 
     db.saveMemory(mem({
       content: 'blocked', key: 'k', projectId: 'p',
-      sessionId: 's1', origin: 'agent-inferred',
+      sessionId: 's1', messageId: 'm1', origin: 'agent-inferred',
     }))
 
-    const after = db.rawAll<{ content: string; session_id: string | null }>(
-      `SELECT content, session_id FROM memories WHERE id = ${id}`,
-    )[0]
-    expect(after.content).toBe('kept')
-    expect(after.session_id).toBe('s1')
+    expect(db.rawAll(`SELECT * FROM memories WHERE id = ${id}`)[0]).toEqual(before)
+  })
+
+  it('a blocked write from a session not indexed yet does not hide a global memory', () => {
+    // Its project is unknown, so its key lands on the global row. With that
+    // session on the row, the memory belonged to no project and was never found.
+    db.saveMemory(mem({ content: 'global zebra rule', key: 'k', origin: 'explicit' }))
+    db.saveMemory(mem({
+      content: 'blocked', key: 'k', sessionId: 'not-indexed', origin: 'agent-inferred',
+    }))
+    expect(db.queryMemories('zebra', 10, 'p-a')).toHaveLength(1)
+    expect(db.queryMemories('zebra', 10, 'p-b')).toHaveLength(1)
+  })
+
+  it.each([
+    ['a blocked extraction reused its key', 'explicit', 'agent-inferred'],
+    ['it corrected an extracted memory', 'agent-inferred', 'explicit'],
+  ] as const)('a memory saved by hand is never auto-deleted, even after %s', (_, first, second) => {
+    db.rawExec("INSERT INTO projects (id, display_name) VALUES ('p', 'p')")
+    db.rawExec(`INSERT INTO sessions (id, project_id, file_path) VALUES ('s1', 'p', '/tmp/s1.jsonl')`)
+    const save = (origin: 'explicit' | 'agent-inferred') => db.saveMemory(mem({
+      content: 'my own rule', key: 'k', projectId: 'p', origin,
+      sessionId: origin === 'explicit' ? null : 's1',
+    }))
+    const id = save(first)
+    save(second)
+    expect(row(id).origin).toBe('explicit')
+    db.rawExec(`UPDATE memories SET compression_level = 2, access_count = 0,
+      created_at = datetime('now', '-400 days') WHERE id = ${id}`)
+
+    new CompressionPipeline(db, new MemoryService(db)).runOnce()
+    expect(row(id)?.content).toBe('my own rule')
   })
 
   it('keys are still scoped per project — the guard does not leak across them', () => {

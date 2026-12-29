@@ -2092,9 +2092,11 @@ export class Database {
     // v0.4.1: key-based upsert — same (project_id, key) updates instead of inserting.
     if (key) {
       const existing = this.db.prepare(`
-        SELECT id, origin FROM memories
+        SELECT id, origin, session_id, message_id FROM memories
         WHERE key = ? AND COALESCE(project_id, '') = COALESCE(?, '')
-      `).get(key, projectId) as { id: number; origin: MemoryOrigin } | undefined
+      `).get(key, projectId) as {
+        id: number; origin: MemoryOrigin; session_id: string | null; message_id: string | null
+      } | undefined
 
       if (existing) {
         // v0.7.3: extraction must not displace what the user wrote by hand.
@@ -2102,26 +2104,27 @@ export class Database {
         // over agent-inferred, which is the user correcting the extractor and
         // promotes the row so later extractions cannot undo the correction.
         if (existing.origin === 'explicit' && origin === 'agent-inferred') {
-          // Provenance is still additive: refusing the content change is no
-          // reason to drop a session id this row did not have. Nothing else
-          // moves — in particular not access_count or compression_level,
-          // which the unguarded update below resets. Resetting them on a
-          // write we just refused would distort decay ranking and re-run the
-          // compression pipeline over content that never changed.
-          this.db.prepare(`
-            UPDATE memories
-            SET session_id = COALESCE(session_id, ?),
-                message_id = COALESCE(message_id, ?)
-            WHERE id = ?
-          `).run(input.sessionId, input.messageId, existing.id)
+          // Nothing on the row moves. Not the ids either: they would name a
+          // session this text did not come from, and a session_id is what
+          // auto-delete goes by (getCompressionCandidates).
           return { id: existing.id, projectId, written: false }
         }
+
+        // The two ids say where the text came from, so they change together: one
+        // from each save would pair a session with another session's message. The
+        // old pair stays only when this save cites no message and is from the
+        // same session, or is an extraction that names no session.
+        const keepIds = input.sessionId
+          ? input.sessionId === existing.session_id && !input.messageId
+          : origin === 'agent-inferred' && existing.session_id !== null
+        const ids = keepIds
+          ? existing
+          : { session_id: input.sessionId, message_id: input.messageId }
 
         this.db.prepare(`
           UPDATE memories
           SET content = ?, confidence = ?, type = ?, origin = ?,
-              session_id = COALESCE(?, session_id),
-              message_id = COALESCE(?, message_id),
+              session_id = ?, message_id = ?,
               access_count = 0, last_accessed = NULL,
               compression_level = 0, compressed_at = NULL
           WHERE id = ?
@@ -2130,8 +2133,8 @@ export class Database {
           input.confidence ?? 0.8,
           input.type,
           origin,
-          input.sessionId,
-          input.messageId,
+          ids.session_id,
+          ids.message_id,
           existing.id,
         )
         return { id: existing.id, projectId, written: true }

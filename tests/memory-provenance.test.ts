@@ -40,6 +40,7 @@ let db: Database
 
 const SESSION_A = '11111111-1111-4111-8111-111111111111'
 const SESSION_B = '22222222-2222-4222-8222-222222222222'
+const PROJECT = '-tmp-proj'
 
 function msg(uuid: string | null): MessageInput {
   return { uuid, inputTokens: null, outputTokens: null }
@@ -48,7 +49,7 @@ function msg(uuid: string | null): MessageInput {
 function indexSession(sessionId: string, uuids: Array<string | null>): void {
   const params: IndexSessionParams = {
     sessionId,
-    projectId: '-tmp-proj',
+    projectId: PROJECT,
     projectDisplayName: 'proj',
     title: 'test session',
     messageCount: uuids.length,
@@ -66,6 +67,12 @@ function messageIdOf(memoryId: number): string | null {
   return db.rawAll<{ message_id: string | null }>(
     `SELECT message_id FROM memories WHERE id = ${memoryId}`,
   )[0].message_id
+}
+
+function idsOf(memoryId: number): { session_id: string | null; message_id: string | null } {
+  return db.rawAll<{ session_id: string | null; message_id: string | null }>(
+    `SELECT session_id, message_id FROM memories WHERE id = ${memoryId}`,
+  )[0]
 }
 
 function savedId(text: string): number {
@@ -219,11 +226,9 @@ describe('recall_save: message provenance', () => {
     expect(text).not.toMatch(/dropped/i)
   })
 
-  it('keeps provenance additive across an upsert that refuses the content', () => {
-    // v0.7.3 guard: agent-inferred cannot overwrite explicit content, but it
-    // may still contribute a message id the row is missing. Verification has
-    // to run on that path too, or the guard becomes a way in for a uuid the
-    // normal path would have rejected.
+  it('adds no citation when the content is refused', () => {
+    // v0.7.3 guard: agent-inferred cannot overwrite explicit content. The cited
+    // message supports the refused text, not the one that stays.
     const first = recallSaveHandler(db, {
       content: 'Hand-written original.',
       type: 'decision',
@@ -233,27 +238,55 @@ describe('recall_save: message provenance', () => {
     const id = savedId(first.content[0].text)
     expect(messageIdOf(id)).toBeNull()
 
-    recallSaveHandler(db, {
-      content: 'Extraction rewrite, should not land.',
-      type: 'discovery',
-      sessionId: SESSION_A,
-      messageId: UUID_B1, // wrong session — must not be adopted
-      key: 'shared-key',
-      origin: 'agent-inferred',
-    })
-    expect(messageIdOf(id)).toBeNull()
-
-    recallSaveHandler(db, {
-      content: 'Extraction rewrite, still should not land.',
-      type: 'discovery',
-      sessionId: SESSION_A,
-      messageId: UUID_A1, // this session — additive, allowed
-      key: 'shared-key',
-      origin: 'agent-inferred',
-    })
-    expect(messageIdOf(id)).toBe(UUID_A1)
+    for (const [sessionId, messageId] of [
+      [SESSION_A, UUID_B1], // not a message of the session it names
+      [SESSION_A, UUID_A1],
+      [SESSION_B, UUID_B1],
+    ]) {
+      recallSaveHandler(db, {
+        content: 'Extraction rewrite, should not land.',
+        type: 'discovery',
+        sessionId,
+        messageId,
+        key: 'shared-key',
+        origin: 'agent-inferred',
+      })
+      expect(idsOf(id)).toEqual({ session_id: SESSION_A, message_id: null })
+    }
     expect(db.rawAll<{ content: string }>(
       `SELECT content FROM memories WHERE id = ${id}`,
     )[0].content).toBe('Hand-written original.')
+  })
+
+  // A session and a message from different conversations point nowhere.
+  it.each([
+    ['another session, no message', SESSION_B, null, SESSION_B, null],
+    ['another session and its message', SESSION_B, UUID_B1, SESSION_B, UUID_B1],
+    ['the same session, no message', SESSION_A, null, SESSION_A, UUID_A1],
+    ['the same session, another message', SESSION_A, UUID_A2, SESSION_A, UUID_A2],
+    ['no session, a message', null, UUID_B1, SESSION_A, UUID_A1],
+    ['neither', null, null, SESSION_A, UUID_A1],
+  ])('keeps session and message together when extraction overwrites with %s', (_, sessionId, messageId, session, message) => {
+    db.saveMemory({
+      content: 'v1', type: 'decision', key: 'k', projectId: PROJECT, origin: 'agent-inferred',
+      sessionId: SESSION_A, messageId: UUID_A1,
+    })
+    const id = db.saveMemory({
+      content: 'v2', type: 'decision', key: 'k', projectId: PROJECT, origin: 'agent-inferred',
+      sessionId, messageId,
+    })
+    expect(idsOf(id)).toEqual({ session_id: session, message_id: message })
+  })
+
+  it('drops the old session and message when a hand-written save names none', () => {
+    db.saveMemory({
+      content: 'guess', type: 'decision', key: 'k', projectId: PROJECT, origin: 'agent-inferred',
+      sessionId: SESSION_A, messageId: UUID_A1,
+    })
+    const id = db.saveMemory({
+      content: 'correction', type: 'decision', key: 'k', projectId: PROJECT, origin: 'explicit',
+      sessionId: null, messageId: null,
+    })
+    expect(idsOf(id)).toEqual({ session_id: null, message_id: null })
   })
 })
