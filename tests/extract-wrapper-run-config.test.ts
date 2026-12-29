@@ -476,5 +476,19 @@ describe('extract wrapper: effort and permissions of the extraction run', () => 
       const server = mcpConfigFrom(shell, root)
       expect(server.command).toBe('ccmem-mcp')
     })
+
+    it.each(SHELLS)('makes that server save as agent-inferred, and tells nobody else (%s)', async (shell) => {
+      for (const withBuild of [true, false]) {
+        const root = await packageCopy(withBuild)
+        expect(mcpConfigFrom(shell, root).env).toEqual({ CCRECALL_SAVE_ORIGIN: 'agent-inferred' })
+        await rm(root, { recursive: true })
+      }
+      const r = spawnSync(
+        shell,
+        [...(shell === 'zsh' ? ['-f', '-c'] : ['-c']), `source "${WRAPPER}" && _ccrecall_extract_mcp_config >/dev/null; set | grep -c '^CCRECALL_SAVE_ORIGIN='`],
+        { encoding: 'utf8', env: isolatedEnv(), cwd: home, input: '', timeout: 30_000 },
+      )
+      expect(r.stdout.trim()).toBe('0')
+    })
   })
 })

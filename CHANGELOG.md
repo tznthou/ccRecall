@@ -20,6 +20,13 @@ more like an iteration counter than a strict SemVer major).
   Workers and terminal sessions skip this step. Hook and backfill runs record
   costs in `extract.log.jsonl`. New hook runs stop when recorded hook costs
   reach `CCRECALL_HOOK_DAILY_CAP_USD` (default $2 per local day).
+
+  If you resume a chat after it was extracted, only what you added since is
+  extracted the next time it ends. A chat of up to 600,000 bytes is sent whole;
+  a longer one loses its beginning, not its end. A run saves up to 5 memories,
+  or 10 when it sends more than 100,000 bytes. Long chats cost more: one of
+  457 KB cost $1.07. If the log cannot be written, nothing is extracted, because
+  the next run would not know where to start.
 - **Compression now keeps the original text.** Compressing an old memory used to
   overwrite it with a short summary. The full text is now stored next to the
   summary, and opening the memory by its key in `recall_query` returns it. Search
@@ -135,6 +142,12 @@ more like an iteration counter than a strict SemVer major).
   always opened `~/.ccrecall/ccrecall.db` unless you passed `--db`. If you had
   moved your database, the first updated the wrong one and the second reported on
   it. `--db` still wins, and nothing changes if the variable is not set.
+- **Automatic extraction can no longer overwrite a memory you saved yourself.**
+  Sonnet was asked to mark what it saves as extracted, and that mark is what
+  protects your own memories. When it left the mark out, the save counted as
+  yours and could replace a memory of yours with the same key. The MCP server
+  that extraction starts now adds the mark to every save itself. Memories that
+  were already saved without it stay as they are.
 - **Sessions no longer start without memories because the daemon was busy.**
   Each time a transcript changed, the daemon rebuilt the topic index of every
   project and answered nothing until it was done. With several hundred projects

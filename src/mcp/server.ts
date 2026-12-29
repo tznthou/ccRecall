@@ -5,11 +5,12 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { Database } from '../core/database.js'
 import { resolveDbPath } from '../core/defaults.js'
 import { readPackageVersion } from '../core/version.js'
-import { registerTools } from './tools.js'
+import { parseSaveOrigin, registerTools } from './tools.js'
 
 const DB_PATH = resolveDbPath()
 
 async function main(): Promise<void> {
+  const saveOrigin = parseSaveOrigin(process.env.CCRECALL_SAVE_ORIGIN)
   const db = new Database(DB_PATH)
   const server = new McpServer(
     { name: 'ccrecall', version: readPackageVersion() },
@@ -21,7 +22,7 @@ async function main(): Promise<void> {
     },
   )
 
-  registerTools(server, db)
+  registerTools(server, db, { saveOrigin })
 
   const transport = new StdioServerTransport()
   await server.connect(transport)

@@ -418,7 +418,22 @@ export function recallSaveHandler(
   }
 }
 
-export function registerTools(server: McpServer, db: Database): void {
+/** CCRECALL_SAVE_ORIGIN, which the extraction run's --mcp-config sets for its
+ *  own server. An unknown value throws: treating it as unset would file
+ *  extracted memories as the user's own and let them replace what the user
+ *  saved by hand. */
+export function parseSaveOrigin(value: string | undefined): 'agent-inferred' | undefined {
+  if (value === undefined || value === 'agent-inferred') return value
+  throw new Error(`CCRECALL_SAVE_ORIGIN must be "agent-inferred" or unset, got ${JSON.stringify(value)}`)
+}
+
+/** `saveOrigin` overrides whatever origin the caller of recall_save passes. The
+ *  extraction model is told to pass agent-inferred and sometimes does not. */
+export function registerTools(
+  server: McpServer,
+  db: Database,
+  { saveOrigin }: { saveOrigin?: MemoryOrigin } = {},
+): void {
   const memoryService = new MemoryService(db)
   server.registerTool(
     'recall_query',
@@ -568,6 +583,6 @@ export function registerTools(server: McpServer, db: Database): void {
       inputSchema: recallSaveInput,
       annotations: { readOnlyHint: false, idempotentHint: false },
     },
-    async (args) => recallSaveHandler(db, args),
+    async (args) => recallSaveHandler(db, { ...args, origin: saveOrigin ?? args.origin }),
   )
 }
