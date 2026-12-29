@@ -148,6 +148,20 @@ more like an iteration counter than a strict SemVer major).
   yours and could replace a memory of yours with the same key. The MCP server
   that extraction starts now adds the mark to every save itself. Memories that
   were already saved without it stay as they are.
+- **Automatic extraction no longer changes anything on a memory you saved
+  yourself.** Its text was already kept when extraction tried to replace it, but
+  the memory was still linked to the chat being extracted. That gave it the wrong
+  source and made it eligible for automatic deletion, and a memory you had saved
+  for every project could stop turning up in searches from any of them. A refused
+  save now leaves the memory exactly as it was. Links that were already added
+  stay. If you replace an extracted memory with your own, its old link is removed
+  unless your save names a session. A memory you saved with a session id can still
+  be deleted automatically. Restart your Claude Code sessions after upgrading to
+  pick this up.
+- **Replacing a memory no longer mixes the sources of two chats.** When two chats
+  saved the same key, the memory could end up with one chat's session and the
+  other's message. The two are now replaced together. A memory already mixed up
+  this way loses the wrong message the next time extraction updates it.
 - **Sessions no longer start without memories because the daemon was busy.**
   Each time a transcript changed, the daemon rebuilt the topic index of every
   project and answered nothing until it was done. With several hundred projects
