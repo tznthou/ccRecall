@@ -1357,5 +1357,128 @@ exec ${real} "$@"`)
         expect(await runs()).toBe(1)
       })
     })
+
+    describe('a log that ends in the middle of a row', () => {
+      const HALF = '{"ts":"2026-12-01T00:00:00Z","sessionId":"cut o'
+
+      it('gets a line break first, so the new row counts for the cap and as covered', async () => {
+        await writeTranscript([turn('OLD', 0)])
+        await writeFile(logPath, HALF)
+        expect(hook({ STUB_RESPONSE: '{"total_cost_usd":5}' }).status).toBe(0)
+        const lines = (await readFile(logPath, 'utf8')).split('\n')
+        expect(lines).toHaveLength(3)
+        expect(lines[0]).toBe(HALF)
+        expect(JSON.parse(lines[1])).toMatchObject({ sessionId: SESSION_ID, exitCode: 0, costUsd: 5 })
+
+        hook()
+        expect(await lastRow()).toMatchObject({ skipped: 'no-new-content' })
+        await add(turn('NEW', 10))
+        hook()
+        expect(await lastRow()).toMatchObject({ skipped: 'daily-cap' })
+        expect(await runs()).toBe(1)
+      })
+
+      it.each([['whole', '{"mode":"hook"}\n'], ['empty', '']])('adds no byte to a log that is %s', async (_, before) => {
+        await writeTranscript([turn('OLD', 0)])
+        await writeFile(logPath, before)
+        // What the log holds at the moment claude starts.
+        await writeFile(path.join(stubBin, 'claude'), '#!/bin/sh\ncat >/dev/null\ncp "$CCRECALL_EXTRACT_LOG" "$STUB_OUT/log-seen"\n')
+        hook()
+        expect(await readFile(path.join(stubOut, 'log-seen'), 'utf8')).toBe(before)
+      })
+
+      it('is left alone by --dry-run and behind a symlink', async () => {
+        await writeTranscript([turn('OLD', 0)])
+        await writeFile(logPath, HALF)
+        hook({}, '--dry-run')
+        const link = path.join(home, 'link.jsonl')
+        await symlink(logPath, link)
+        expect(hook({ CCRECALL_EXTRACT_LOG: link }).status).toBe(1)
+        expect(await readFile(logPath, 'utf8')).toBe(HALF)
+        expect(await runs()).toBe(0)
+      })
+    })
+
+    it('says so and fails when the finished run could not be recorded', async () => {
+      await writeTranscript([turn('OLD', 0)])
+      await writeFile(path.join(stubBin, 'claude'), `#!/bin/sh
+cat >/dev/null
+rm "$CCRECALL_EXTRACT_LOG" && mkdir "$CCRECALL_EXTRACT_LOG"
+sqlite3 "$STUB_DB" "INSERT INTO memories (session_id, content) VALUES ('$STUB_SESSION_ID', 'm')"
+`)
+      const r = hook()
+      expect(r.stdout).toMatch(/this run was not recorded/)
+      expect(r.stdout).toContain('0 ok · 0 skipped · 1 failed')
+      expect(r.status).toBe(1)
+    })
+
+    describe('spend cap per run, with an API key', () => {
+      it.each([
+        ['200,000 bytes', 200_000, undefined, '0.50'],
+        ['more', 200_001, undefined, '2.00'],
+        ['more, with a cap of the user\'s own', 200_001, '0.75', '0.75'],
+      ])('%s', async (_, size, own, expected) => {
+        await writeTranscript([turn('x'.repeat(size - '--- human ---\n'.length), 0)])
+        for (const args of [[SESSION_ID], ['--hook', '--force', SESSION_ID]]) {
+          const env = isolatedEnv()
+          delete env.CCRECALL_EXTRACT_MAX_BUDGET_USD
+          if (own) env.CCRECALL_EXTRACT_MAX_BUDGET_USD = own
+          env.ANTHROPIC_API_KEY = 'not-a-real-key'
+          expect(runScript(args, env).status).toBe(0)
+          const argv = (await readFile(path.join(stubOut, 'argv.nul'), 'utf8')).split('\0')
+          expect(argv[argv.indexOf('--max-budget-usd') + 1]).toBe(expected)
+          sql('DELETE FROM memories')
+        }
+        expect(await runs()).toBe(2)
+      })
+
+      it('is not passed without a key, however long the session', async () => {
+        await writeTranscript([turn('x'.repeat(300_000), 0)])
+        hook()
+        expect(await readFile(path.join(stubOut, 'argv.nul'), 'utf8')).not.toContain('--max-budget-usd')
+      })
+    })
+
+    describe('when the saved memories cannot be counted', () => {
+      const fakeSqlite = async (body: string) => {
+        await writeFile(path.join(stubBin, 'sqlite3'), `#!/bin/sh\n${body}\n`)
+        await chmod(path.join(stubBin, 'sqlite3'), 0o755)
+      }
+
+      it.each([
+        ['sqlite3 does not run', () => fakeSqlite('exit 127')],
+        ['the file is not a database', () => writeFile(dbPath, 'not a database, but long enough to be read as one')],
+      ])('does not call claude in hook mode: %s', async (_, breakIt) => {
+        await writeTranscript([turn('OLD', 0)])
+        await breakIt()
+        const r = hook({ STUB_DB: '' })
+        expect(r.stdout).toMatch(/cannot read the saved memories/)
+        expect(r.status).toBe(1)
+        expect(await runs()).toBe(0)
+        expect(await rows()).toEqual([])
+        expect(await leftovers()).toEqual([])
+        // By hand it goes ahead, as before.
+        runScript([SESSION_ID], isolatedEnv({ STUB_DB: '' }))
+        expect(await runs()).toBe(1)
+      })
+
+      it('takes a database that does not exist yet as holding none', async () => {
+        await writeTranscript([turn('OLD', 0)])
+        await rm(dbPath)
+        hook({ STUB_DB: '' })
+        expect(await runs()).toBe(1)
+        expect(await lastRow()).toMatchObject({ savedBefore: 0 })
+      })
+
+      it.each([[true, 0], [false, 1]])('reads past the lock files only when there is no -wal (-wal: %s)', async (wal, expected) => {
+        // immutable ignores a -wal, so what is only in there would be missed.
+        const real = spawnSync('/bin/sh', ['-c', 'command -v sqlite3'], { encoding: 'utf8' }).stdout.trim()
+        await fakeSqlite(`case "$*" in *immutable=1*) exec ${real} "$@" ;; esac\nexit 14`)
+        if (wal) await writeFile(`${dbPath}-wal`, 'x')
+        await writeTranscript([turn('OLD', 0)])
+        const r = hook({ STUB_DB: '' })
+        expect(await runs(), r.stdout).toBe(expected)
+      })
+    })
   })
 })

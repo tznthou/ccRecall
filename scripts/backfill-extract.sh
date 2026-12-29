@@ -25,7 +25,8 @@
 #   CCRECALL_EXTRACT_EFFORT          effort for each run, as for ccrecall-extract:
 #                                    low, medium, high, xhigh or max (default high)
 #   CCRECALL_EXTRACT_MAX_BUDGET_USD  spend cap per run, applied only when
-#                                    ANTHROPIC_API_KEY is set (default 0.50);
+#                                    ANTHROPIC_API_KEY is set (default 0.50,
+#                                    or 2.00 for more than 200,000 bytes);
 #                                    raise it to run at max
 #
 # Why this exists (2026-09-15): post-session-extract.sh used to pass the whole
@@ -109,7 +110,7 @@ while [[ $# -gt 0 ]]; do
     # Usage, Options and Environment only. The rationale below them is for
     # whoever reads the source; printing half of it (the range has to stop
     # somewhere) helps nobody.
-    -h|--help) sed -n '2,29p' "$SELF"; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$SELF"; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *) SESSION_IDS+=("$1") ;;
   esac
@@ -359,6 +360,10 @@ log_problem() {
     printf 'it is not a regular file'
   elif ! _ccrecall_secure_log "$CCRECALL_EXTRACT_LOG" || ! { : >> "$CCRECALL_EXTRACT_LOG"; } 2>/dev/null; then
     printf 'no permission, or its directory cannot be created'
+  # A last row cut short (power loss, full disk) would swallow the next one.
+  # Only then: $(...) is empty when the last byte is a newline or there is none.
+  elif [[ -n "$(tail -c 1 "$CCRECALL_EXTRACT_LOG")" ]] && ! { printf '\n' >> "$CCRECALL_EXTRACT_LOG"; } 2>/dev/null; then
+    printf 'its last line is cut short and cannot be ended'
   fi
 }
 
@@ -439,10 +444,12 @@ db_read() {
   command sqlite3 -readonly "file:$(jq -rn --arg p "$CCRECALL_DB" '$p | @uri')?immutable=1" "$1" 2>/dev/null
 }
 
+# Prints 0 as well when the count is unknown, and then returns 1.
 memory_count() {
-  local n
+  local n=''
+  [[ -e "$CCRECALL_DB" ]] || { printf 0; return 0; }
   n=$(db_read "SELECT COUNT(*) FROM memories WHERE session_id = '${session_id}';")
-  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  [[ "$n" =~ ^[0-9]+$ ]] || { printf 0; return 1; }
   printf '%s' "$n"
 }
 
@@ -484,7 +491,12 @@ for session_id in "${SESSION_IDS[@]}"; do
   # Existing memories: this is the one check that stops a backfill from
   # double-writing. A key collision would be deduped on the write side, but a
   # re-run under agent-inferred origin can still rewrite what is already there.
-  existing=$(memory_count)
+  # Taking "unknown" for "none" would drop the list of saved memories and leave
+  # the run looking like a first one that saved nothing, to be paid for again.
+  if ! existing=$(memory_count) && [[ "$MODE" == hook ]]; then
+    note "❌ cannot read the saved memories (sqlite3 missing, or the database does not open) — not extracting"
+    failed=$(( failed + 1 )); continue
+  fi
   if [[ "$MODE" != hook && "$existing" -gt 0 && $FORCE -eq 0 ]]; then
     note "⏭  already has ${existing} memories — skipped (--force to re-extract)"
     skip_session existing-memories; continue
@@ -657,8 +669,11 @@ ${prompt}"
     skip_session daily-cap; continue
   fi
 
+  # 457 KB cost $1.07 when measured, so 0.50 would stop a long session halfway.
+  budget_usd=0.50
+  [[ $transcript_bytes -gt 200000 ]] && budget_usd=2.00
   declare -a budget_args=()
-  [[ -n "${ANTHROPIC_API_KEY:-}" ]] && budget_args=(--max-budget-usd "${CCRECALL_EXTRACT_MAX_BUDGET_USD:-0.50}")
+  [[ -n "${ANTHROPIC_API_KEY:-}" ]] && budget_args=(--max-budget-usd "${CCRECALL_EXTRACT_MAX_BUDGET_USD:-$budget_usd}")
   # Expanded below as ${budget_args[@]+"${budget_args[@]}"}, not "${budget_args[@]}".
   # bash 3.2 — which is what /bin/bash still is on macOS — treats an EMPTY array's
   # "${a[@]}" as an unbound variable under `set -u`, so with no ANTHROPIC_API_KEY
@@ -707,6 +722,7 @@ ${prompt}"
 
   written=$(( $(memory_count) - existing ))
 
+  ok_before=$ok
   # Exit 0 with zero writes is the shape that hid #75 for months — say it here
   # instead of letting it read as success.
   if [[ $extract_exit -eq 0 && $written -gt 0 ]]; then
@@ -727,7 +743,7 @@ ${prompt}"
   # catch-up starts. catchUp rows began at coveredFromBytes, whose first
   # timestamp is catchUpFrom; other rows began at 0. savedBefore: how many
   # memories the session had when this run started.
-  _ccrecall_log_append "$CCRECALL_EXTRACT_LOG" \
+  if ! _ccrecall_log_append "$CCRECALL_EXTRACT_LOG" \
     --argjson catchUp "$catch_up" \
     --arg catchUpFrom "$catch_up_from" \
     --argjson fromBytes "$start_byte" \
@@ -742,7 +758,15 @@ ${prompt}"
     --argjson exit "$extract_exit" \
     --argjson dur "$duration" \
     --argjson written "$written" \
-    '{ts:$ts,sessionId:$sid,projectId:$pid,mode:$mode,costUsd:$cost,exitCode:$exit,durationSec:$dur,stderr:$stderr,memoriesWritten:$written,catchUp:$catchUp,catchUpFrom:(if $catchUpFrom == "" then null else $catchUpFrom end),coveredFromBytes:$fromBytes,coveredBytes:$toBytes,savedBefore:$savedBefore}' || :
+    '{ts:$ts,sessionId:$sid,projectId:$pid,mode:$mode,costUsd:$cost,exitCode:$exit,durationSec:$dur,stderr:$stderr,memoriesWritten:$written,catchUp:$catchUp,catchUpFrom:(if $catchUpFrom == "" then null else $catchUpFrom end),coveredFromBytes:$fromBytes,coveredBytes:$toBytes,savedBefore:$savedBefore}'
+  then
+    note "❌ this run was not recorded in the extraction log"
+    # A hook run will be repeated for it, so it did not succeed. By hand the
+    # memories are what was asked for.
+    if [[ "$MODE" == hook && $ok -gt $ok_before ]]; then
+      ok=$ok_before; failed=$(( failed + 1 ))
+    fi
+  fi
 
   printf '\n'
 done

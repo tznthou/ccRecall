@@ -40,7 +40,8 @@ skips new runs once recorded hook costs reach `CCRECALL_HOOK_DAILY_CAP_USD`
 that limit. If you resume a session after it was extracted, the next SessionEnd
 extracts only what was added since, and skips the run (`no-new-content`) when
 you said nothing new. A run that was cut short is extracted again in full. If
-the extraction log cannot be written, nothing is extracted. See `~/.ccrecall/hook-extract.log` for diagnostics and
+the extraction log cannot be written, or the saved memories cannot be read,
+nothing is extracted. See `~/.ccrecall/hook-extract.log` for diagnostics and
 `~/.ccrecall/extract.log.jsonl` for costs and skip reasons.
 
 ## Finding the Hook Scripts
