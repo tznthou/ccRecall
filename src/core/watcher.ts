@@ -4,7 +4,7 @@ import os from 'node:os'
 import type { Stats } from 'node:fs'
 import chokidar, { type FSWatcher } from 'chokidar'
 import type { Database } from './database.js'
-import { runIndexer } from './indexer.js'
+import { runIndexer, type RebuildScope } from './indexer.js'
 import { scrubErrorMessage } from './log-safe.js'
 
 /**
@@ -16,14 +16,15 @@ import { scrubErrorMessage } from './log-safe.js'
  * inflight; events arriving during a scan mark dirty, triggering one follow-up
  * scan after completion.
  * Periodic full-resync backstop covers events chokidar might miss on some
- * platforms (APFS rename edge cases, NFS, etc).
+ * platforms (APFS rename edge cases, NFS, etc). It is also the only scan that
+ * rebuilds every project's knowledge_map; the others rebuild what changed.
  */
 
 const DEFAULT_BASE_DIR = path.join(os.homedir(), '.claude', 'projects')
 const DEFAULT_DEBOUNCE_MS = 2000
 const DEFAULT_FULL_RESYNC_MS = 10 * 60 * 1000
 
-export type RunIndexerFn = (db: Database) => Promise<void>
+export type RunIndexerFn = (db: Database, rebuild: RebuildScope) => Promise<void>
 
 export interface JsonlWatcherOptions {
   baseDir?: string
@@ -54,13 +55,16 @@ export class JsonlWatcher {
   private fullResyncTimer: NodeJS.Timeout | null = null
   private inflight = false
   private dirty = false
+  /** A full rebuild was asked for and has not succeeded yet. */
+  private fullDue = false
 
   constructor(db: Database, opts: JsonlWatcherOptions = {}) {
     this.db = db
     this.baseDir = opts.baseDir ?? DEFAULT_BASE_DIR
     this.debounceMs = opts.debounceMs ?? DEFAULT_DEBOUNCE_MS
     this.fullResyncMs = opts.fullResyncMs ?? DEFAULT_FULL_RESYNC_MS
-    this.runIndexerFn = opts.runIndexer ?? runIndexer
+    this.runIndexerFn = opts.runIndexer
+      ?? ((d, rebuild) => runIndexer(d, undefined, undefined, undefined, { rebuild }))
   }
 
   isRunning(): boolean {
@@ -104,7 +108,7 @@ export class JsonlWatcher {
       // Bypass scheduleIncrementalScan so steady JSONL churn cannot keep
       // pushing the debounce out and starve the backstop. runScan's single-
       // flight guard still prevents overlapping work.
-      void this.runScan()
+      void this.runFullResync()
     }, this.fullResyncMs)
     this.fullResyncTimer.unref?.()
   }
@@ -134,6 +138,13 @@ export class JsonlWatcher {
     this.debounceTimer.unref?.()
   }
 
+  private async runFullResync(): Promise<void> {
+    // Kept as a flag so that a tick landing on a running scan is not lost: the
+    // follow-up scan picks it up.
+    this.fullDue = true
+    await this.runScan()
+  }
+
   private async runScan(): Promise<void> {
     if (this.inflight) {
       this.dirty = true
@@ -141,9 +152,12 @@ export class JsonlWatcher {
     }
     this.inflight = true
     this.dirty = false
+    const full = this.fullDue
+    this.fullDue = false
     try {
-      await this.runIndexerFn(this.db)
+      await this.runIndexerFn(this.db, full ? 'all' : 'changed')
     } catch (err) {
+      if (full) this.fullDue = true
       console.warn('[watcher] incremental scan error:', scrubErrorMessage(err))
     } finally {
       this.inflight = false

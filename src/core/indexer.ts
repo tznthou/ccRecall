@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import path from 'node:path'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { IndexerStatus, ParsedLine, ParsedSession } from './types.js'
 import { Database } from './database.js'
 import { scanProjects, scanSubagents } from './scanner.js'
@@ -11,6 +12,12 @@ export type ProgressCallback = (status: IndexerStatus) => void
 
 /** Milliseconds spent per runIndexer step, accumulated across sessions; plus counts. */
 export type IndexerTimings = Record<string, number>
+
+/** Which projects get their knowledge_map rebuilt at the end of a round:
+ *  'all' = every project on disk, which also repairs what other processes
+ *  changed; 'changed' = only those this process has changed since their last
+ *  rebuild. */
+export type RebuildScope = 'all' | 'changed'
 
 /**
  * 同一 requestId 的 assistant entries 只保留最後一個的 token 值，其他清零為 null。
@@ -38,12 +45,22 @@ export function deduplicateTokensByRequestId(lines: ParsedLine[]): ParsedLine[] 
  * 執行首次/增量索引。
  * 掃描 baseDir 下所有 JSONL，比對 file_mtime 決定哪些需要（重新）索引，
  * 解析後寫入 DB。
+ *
+ * `rebuild` defaults to 'all': 'changed' is only complete in a long-lived
+ * process that also runs 'all' from time to time, which one-shot callers
+ * (CLI, scripts) do not.
+ *
+ * Rounds may overlap (watcher and rescue). Every write and every rebuild is one
+ * synchronous transaction, so another round only gets in between them. A round
+ * that indexes a session records the project as stale in the same step and
+ * rebuilds after its own writes, so no change is left without a later rebuild.
  */
 export async function runIndexer(
   db: Database,
   onProgress?: ProgressCallback,
   baseDir?: string,
   timings?: IndexerTimings,
+  opts: { rebuild?: RebuildScope } = {},
 ): Promise<void> {
   let t0 = 0
   const start = (): void => { if (timings) t0 = performance.now() }
@@ -270,16 +287,29 @@ export async function runIndexer(
     start()
     db.updateProjectStats(project.projectId)
     lap('5a_projectStats')
-    start()
-    db.rebuildKnowledgeMap(project.projectId)
-    lap('5b_knowledgeMap')
   }
   count('n_projects', projects.length)
 
-  // 6. CHECKPOINT — batch end is the safe stall point (no concurrent indexer
-  // writes, HTTP reads are ms-scale). Without this, WAL drifts up to ~624 MB
-  // after 8h uptime (issue #11). busy=1 means a reader held a snapshot past
-  // busy_timeout — TRUNCATE is a no-op and the next batch retries.
+  // Stale projects are included in 'all' because one may have left the disk.
+  const toRebuild = new Set(db.getStaleKnowledgeMaps())
+  if (opts.rebuild !== 'changed') {
+    for (const project of projects) toRebuild.add(project.projectId)
+  }
+  for (const projectId of toRebuild) {
+    // SQLite calls block the process: let waiting HTTP requests in between two
+    // projects, or the hooks time out and start without any memories.
+    await nextTurn()
+    start()
+    db.rebuildKnowledgeMap(projectId)
+    lap('5b_knowledgeMap')
+  }
+  count('n_mapsRebuilt', toRebuild.size)
+
+  // 6. CHECKPOINT — batch end is the safe stall point (writes are synchronous,
+  // so an overlapping round has none open; HTTP reads are ms-scale). Without
+  // this, WAL drifts up to ~624 MB after 8h uptime (issue #11). busy=1 means a
+  // reader held a snapshot past busy_timeout — TRUNCATE is a no-op and the next
+  // batch retries.
   start()
   const cp = db.checkpointTruncate()
   lap('6_checkpoint')
