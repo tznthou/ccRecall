@@ -309,6 +309,7 @@ describe('recall_save: message provenance', () => {
       content: 'correction', type: 'decision', key: 'k', projectId: PROJECT, origin: 'explicit',
       sessionId: null, messageId: null,
     })
+    expect(contentOf(id)).toBe('correction')
     expect(idsOf(id)).toEqual({ session_id: null, message_id: null })
   })
 })
