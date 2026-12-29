@@ -37,7 +37,9 @@ Orca workers and terminal sessions skip hook extraction. The terminal wrapper
 handles its own extraction. Orca chat uses your Claude plan or API key and
 skips new runs once recorded hook costs reach `CCRECALL_HOOK_DAILY_CAP_USD`
 (default $2 per local day). Runs already in progress can take the total over
-that limit. See `~/.ccrecall/hook-extract.log` for diagnostics and
+that limit. If you resume a session after it was extracted, the next SessionEnd
+extracts only what was added since, and skips the run (`no-new-content`) when
+you said nothing new. See `~/.ccrecall/hook-extract.log` for diagnostics and
 `~/.ccrecall/extract.log.jsonl` for costs and skip reasons.
 
 ## Finding the Hook Scripts
