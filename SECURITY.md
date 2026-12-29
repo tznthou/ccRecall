@@ -39,8 +39,12 @@ assumes:
     - `ccmem-backfill` (`scripts/backfill-extract.sh`), when you run it.
       `--dry-run` sends nothing.
 
-    Each run sends the text of the conversation, up to its first 200,000 bytes:
-    your messages, Claude's replies, and notes or messages from other agents.
+    Each run sends the text of the conversation: your messages, Claude's
+    replies, and notes or messages from other agents. `ccrecall-extract` sends up
+    to the first 200,000 bytes; the other two send up to the last 600,000. When
+    an Orca chat was extracted before and then resumed, only the new part is
+    sent, with up to 20,000 bytes of what came before it and the memories already
+    saved from that chat.
     Tool calls, tool results and thinking are left out, but the text is **not
     redacted**, so a secret typed into the chat is sent too. The run also sends
     the session ID, message IDs, the project ID (made from the project's folder
