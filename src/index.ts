@@ -102,7 +102,8 @@ async function startDaemon(): Promise<void> {
   // backstop or a /session/end rescue.
   console.log('Running indexer...')
   try {
-    await runIndexer(db)
+    // 'all': repairs whatever other processes changed while this one was down.
+    await runIndexer(db, undefined, undefined, undefined, { rebuild: 'all' })
     console.log('Indexer complete.')
   } catch (err) {
     console.error('Indexer error:', err)
@@ -138,9 +139,9 @@ async function startDaemon(): Promise<void> {
   // gets deterministic execution instead of being dropped by watcher's single-
   // flight guard when a scheduled scan is already inflight. coalesceRescue
   // shares (never drops) the run when /session/end and /session/last both miss
-  // during the same session close.
+  // during the same session close. 'changed' keeps it short: someone is waiting.
   const server = createServer(db, {
-    rescueReindex: coalesceRescue(() => runIndexer(db)),
+    rescueReindex: coalesceRescue(() => runIndexer(db, undefined, undefined, undefined, { rebuild: 'changed' })),
     version: readPackageVersion(),
     dbPath: DB_PATH,
     integrityMonitor,

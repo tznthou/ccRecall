@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import path from 'node:path'
 import os from 'node:os'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
@@ -166,6 +166,68 @@ describe('JsonlWatcher — periodic backstop', () => {
     await new Promise(resolve => setTimeout(resolve, 250))
     await w.stop()
     expect(counter.count).toBeGreaterThanOrEqual(1)
+  })
+})
+
+describe('JsonlWatcher — which projects a scan rebuilds', () => {
+  /** Reaches the private full-resync entry the interval timer calls. */
+  const fireFullResync = (w: JsonlWatcher): Promise<void> =>
+    (w as unknown as { runFullResync(): Promise<void> }).runFullResync()
+
+  it("a file-change scan asks for 'changed', the backstop timer for 'all'", async () => {
+    const modes: string[] = []
+    const w = new JsonlWatcher(db, {
+      baseDir,
+      debounceMs: 60_000,
+      fullResyncMs: 20,
+      runIndexer: async (_db, rebuild) => { modes.push(rebuild) },
+    })
+    await w.runNow()
+    expect(modes).toEqual(['changed'])
+    await w.start()
+    await vi.waitFor(() => { expect(modes.length).toBeGreaterThan(1) })
+    await w.stop()
+    expect(new Set(modes.slice(1))).toEqual(new Set(['all']))
+  })
+
+  it("a backstop that lands on a running scan makes the follow-up scan 'all'", async () => {
+    const modes: string[] = []
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    const w = new JsonlWatcher(db, {
+      baseDir,
+      debounceMs: 5,
+      fullResyncMs: 60_000,
+      runIndexer: async (_db, rebuild) => {
+        modes.push(rebuild)
+        if (modes.length === 1) await held
+      },
+    })
+    const first = w.runNow()
+    await fireFullResync(w)
+    expect(modes).toEqual(['changed'])
+    release()
+    await first
+    await vi.waitFor(() => { expect(modes).toEqual(['changed', 'all']) })
+    await w.runNow()
+    expect(modes).toEqual(['changed', 'all', 'changed'])
+  })
+
+  it("a backstop that failed is owed until a scan succeeds as 'all'", async () => {
+    const modes: string[] = []
+    const w = new JsonlWatcher(db, {
+      baseDir,
+      debounceMs: 60_000,
+      fullResyncMs: 60_000,
+      runIndexer: async (_db, rebuild) => {
+        modes.push(rebuild)
+        if (modes.length === 1) throw new Error('boom')
+      },
+    })
+    await fireFullResync(w)
+    await w.runNow()
+    await w.runNow()
+    expect(modes).toEqual(['all', 'all', 'changed'])
   })
 })
 

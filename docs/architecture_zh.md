@@ -64,10 +64,12 @@ Claude Code 寫 JSONL 是流式爆發——每個 tool call 可能在同一檔�
 Debounce 會被餓死。如果 session 很愛講話——每 1.5 秒一個 tool call、跑一小時——每個 event 都把 debounce 往後推，scan 永遠輪不到。所以 backstop 直接繞過 debounce：
 
 ```ts
-setInterval(() => { void this.runScan() }, this.fullResyncMs)   // 10 min
+setInterval(() => { void this.runFullResync() }, this.fullResyncMs)   // 10 min
 ```
 
 這不是備援 chokidar 的正確性。Chokidar 大致可靠，但檔案系統有邊角——APFS rename race、NFS event loss、跨 mount 的 symlink。Backstop 是保險，不是冗余。
+
+它也是唯一會重建所有專案 `knowledge_map` 的 scan。檔案變動觸發的 scan 只重建這個 process 改過的專案，因為每次 transcript 有變就全部重建，會讓 daemon 來不及回應 hook。別的 process 改了記憶，daemon 不會知道，要等 backstop 補上，最慢 10 分鐘。
 
 ### awaitWriteFinish: 500ms
 
