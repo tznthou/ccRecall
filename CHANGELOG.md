@@ -135,6 +135,13 @@ more like an iteration counter than a strict SemVer major).
   always opened `~/.ccrecall/ccrecall.db` unless you passed `--db`. If you had
   moved your database, the first updated the wrong one and the second reported on
   it. `--db` still wins, and nothing changes if the variable is not set.
+- **Sessions no longer start without memories because the daemon was busy.**
+  Each time a transcript changed, the daemon rebuilt the topic index of every
+  project and answered nothing until it was done. With several hundred projects
+  that took over 2 seconds, longer than the hooks wait. It now rebuilds only the
+  projects that changed. The full rebuild still runs at startup and every 10
+  minutes, and lets waiting requests through. Restart the daemon after upgrading
+  to pick this up.
 
 ## [0.12.0] — 2026-12-13
 
