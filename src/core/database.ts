@@ -1067,6 +1067,9 @@ export class Database {
    *  three memories from letting those hold the slots forever. */
   static readonly TIER0_RELEVANCE_MIN_POOL = 12
 
+  /** See getStaleKnowledgeMaps. In memory only: a restart rebuilds everything. */
+  private readonly staleKnowledgeMaps = new Set<string>()
+
   constructor(dbPath: string) {
     this.dbPath = dbPath
     // :memory: 不需要建目錄
@@ -1365,6 +1368,10 @@ export class Database {
   // ── Projects ──
 
   upsertProject(id: string, displayName: string): void {
+    // Memories can name a project before it is known here, and its map cannot be
+    // built until this row exists.
+    const known = this.db.prepare('SELECT 1 FROM projects WHERE id = ?').get(id)
+    if (!known) this.staleKnowledgeMaps.add(id)
     this.db.prepare(`
       INSERT INTO projects (id, display_name)
       VALUES (?, ?)
@@ -1506,11 +1513,12 @@ export class Database {
 
   /** 將 DB 中不在 keepIds 集合的 session 標記為 archived（JSONL 已從磁碟消失），排除 subagent sessions */
   archiveStaleSessionsExcept(keepIds: Set<string>): void {
-    const allRows = this.db.prepare(`SELECT id FROM sessions WHERE archived = 0 AND id ${Database.EXCLUDE_SUBAGENTS}`).all() as Array<{ id: string }>
+    const allRows = this.db.prepare(`SELECT id, project_id FROM sessions WHERE archived = 0 AND id ${Database.EXCLUDE_SUBAGENTS}`).all() as Array<{ id: string; project_id: string }>
     const archiveStmt = this.db.prepare('UPDATE sessions SET archived = 1 WHERE id = ?')
     const doArchive = this.db.transaction(() => {
       for (const row of allRows) {
         if (!keepIds.has(row.id)) {
+          this.staleKnowledgeMaps.add(row.project_id)
           archiveStmt.run(row.id)
         }
       }
@@ -1562,6 +1570,7 @@ export class Database {
   /** 刪除單一 subagent session。v24: message_uuids 無 FK CASCADE，手動清除。 */
   deleteSubagentSession(subagentId: string): void {
     const doDelete = this.db.transaction(() => {
+      this.markSessionProjectsStale(subagentId)
       this.db.prepare('DELETE FROM session_files WHERE session_id = ?').run(subagentId)
       this.db.prepare('DELETE FROM sessions WHERE id = ?').run(subagentId)
       this.db.prepare('DELETE FROM message_uuids WHERE session_hash = ?').run(hash64(subagentId))
@@ -1657,6 +1666,9 @@ export class Database {
 
   indexSession(params: IndexSessionParams): void {
     const doIndex = this.db.transaction(() => {
+      // Before the old row goes: the session may be moving to another project.
+      this.markSessionProjectsStale(params.sessionId)
+      this.staleKnowledgeMaps.add(params.projectId)
       // 清除 sessions_fts 中的舊資料（external content 模式需手動維護）
       const oldSession = this.db.prepare('SELECT rowid, title, tags, files_touched, summary_text, intent_text FROM sessions WHERE id = ?').get(params.sessionId) as
         { rowid: number; title: string | null; tags: string | null; files_touched: string | null; summary_text: string | null; intent_text: string | null } | undefined
@@ -2524,6 +2536,12 @@ export class Database {
   /** Phase 4b: Delete a memory by id. memories_ad trigger syncs memories_fts.
    *  With `expected`, only if the row still holds what the caller read. */
   deleteMemory(id: number, expected?: MemorySnapshot): boolean {
+    const owner = this.db.prepare(`
+      SELECT COALESCE(s.project_id, m.project_id) AS project_id
+      FROM memories m LEFT JOIN sessions s ON s.id = m.session_id
+      WHERE m.id = ?
+    `).get(id) as { project_id: string | null } | undefined
+    if (owner?.project_id) this.staleKnowledgeMaps.add(owner.project_id)
     const info = this.db.prepare(`
       DELETE FROM memories
       WHERE id = ? ${expected ? STILL_AS_READ : ''}
@@ -2777,6 +2795,34 @@ export class Database {
       this.db.prepare(Database.REBUILD_KNOWLEDGE_MAP_SQL).run(projectId, projectId)
     })
     run()
+    // Inside a caller's transaction the rebuild can still be rolled back.
+    if (!this.db.inTransaction) this.staleKnowledgeMaps.delete(projectId)
+  }
+
+  /** Projects whose knowledge_map may be out of date because of a write made
+   *  through this connection. The indexer rebuilds only these on a normal round,
+   *  so any new write that REBUILD_KNOWLEDGE_MAP_SQL reads must be recorded in
+   *  staleKnowledgeMaps too, unless it rebuilds the map itself the way
+   *  saveMemoryWithTopics does. Other processes' writes are not seen here; the
+   *  periodic full rebuild covers those.
+   *
+   *  Skips ids with no projects row: knowledge_map references that table, so
+   *  rebuilding them would fail. */
+  getStaleKnowledgeMaps(): string[] {
+    const known = this.db.prepare('SELECT 1 FROM projects WHERE id = ?')
+    return [...this.staleKnowledgeMaps].filter(id => known.get(id) !== undefined)
+  }
+
+  /** Record the projects that change when this session's row is added, replaced
+   *  or deleted. A session's memories count for the session's project while the
+   *  row exists, and for memories.project_id while it does not. */
+  private markSessionProjectsStale(sessionId: string): void {
+    const rows = this.db.prepare(`
+      SELECT project_id FROM sessions WHERE id = ?
+      UNION
+      SELECT project_id FROM memories WHERE session_id = ? AND project_id IS NOT NULL
+    `).all(sessionId, sessionId) as Array<{ project_id: string }>
+    for (const r of rows) this.staleKnowledgeMaps.add(r.project_id)
   }
 
   getMemoriesByTopics(projectId: string, topicKeys: string[], limit: number): Memory[] {

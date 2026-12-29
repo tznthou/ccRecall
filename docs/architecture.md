@@ -64,10 +64,12 @@ Claude Code writes JSONL in streaming bursts — each tool call can fire several
 Debounces can be starved. If a session is very chatty — a tool call every 1.5 seconds for an hour — each event pushes the debounce forward and a scan never fires. That's why the backstop bypasses the debounce entirely:
 
 ```ts
-setInterval(() => { void this.runScan() }, this.fullResyncMs)   // 10 min
+setInterval(() => { void this.runFullResync() }, this.fullResyncMs)   // 10 min
 ```
 
 This isn't a backup for chokidar correctness. Chokidar is mostly reliable, but filesystems have edges — APFS rename races, NFS event loss, symlinks crossing mount points. The backstop is insurance, not redundancy.
+
+It is also the only scan that rebuilds every project's `knowledge_map`. A scan triggered by a file change rebuilds only the projects this process has changed, because rebuilding all of them after every transcript write kept the daemon from answering hooks. Another process can change a memory without the daemon knowing; the backstop picks that up within 10 minutes.
 
 ### awaitWriteFinish: 500ms
 
